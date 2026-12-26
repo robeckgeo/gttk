@@ -47,12 +47,12 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 1,955
+- **Total Tests**: 1,968
 - **Success Rate**: 100%
 - **Test Categories**:
   - Unit Tests: 1,644 tests (models, processors, extractors, formatters, utilities)
   - Doctests: 119 (110 in `gttk/`, 9 in `tests/`)
-  - Integration Tests: 109 tests (metadata workflows, statistics validation)
+  - Integration Tests: 122 tests (metadata workflows, statistics validation)
   - E2E Tests: 70 tests (CLI commands)
   - Benchmark smoke tests: 13 tests (every statistics benchmark, once at 256×256)
 
@@ -167,7 +167,7 @@ tests/
 │   ├── test_custom_vertical_datum_storage.py    # Vertical datum without an EPSG code (1)
 │   ├── test_compare_compression.py              # compare releases both datasets on every path (1)
 │   └── test_statistics_nodata_warnings.py       # An unreadable per-band NoData is reported (1)
-├── integration/                                 # Integration tests (103)
+├── integration/                                 # Integration tests (122)
 │   ├── test_validation_integration.py           # End-to-end validation workflows (23)
 │   ├── test_installed_wheel.py                  # GTTK works from an installed wheel (6)
 │   ├── test_metadata_workflow.py                # Metadata extraction workflows (13)
@@ -177,6 +177,7 @@ tests/
 │   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux (6)
 │   ├── test_product_header.py                   # A producer's header survives optimize (9)
 │   ├── test_raster_type.py                      # A mask of an elevation model stays PixelIsPoint (5)
+│   ├── test_internal_masks.py                   # What the input shows, the output shows (13)
 │   ├── test_concurrent_optimize.py              # Two runs on two threads give the sequential outputs (5)
 │   ├── test_statistics_blocked_path.py          # Block-based statistics (9)
 │   └── test_statistics_native_dtype.py          # Native dtype statistics (9)

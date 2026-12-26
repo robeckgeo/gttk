@@ -493,6 +493,11 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
         # If alpha was converted to mask, temp_ds points to "masked.tif", not "intermediate.tif"
         actual_temp_path = temp_ds.GetDescription()       
         if args.cog:
+            # Translate reads the intermediate through handles of its own, and GDAL holds the last
+            # tile of an internal mask back until the file is closed. Left open, that tile came out
+            # transparent: up to 256 x 256 pixels in the lower right corner.
+            temp_ds.Close()
+            temp_ds = gdal.Open(actual_temp_path)
             # For COG driver, use Translate
             final_options = gdal.TranslateOptions(**final_options_dict)
             final_ds = gdal.Translate(str(args.output_path), actual_temp_path, options=final_options)

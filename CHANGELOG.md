@@ -6,6 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **COGs keep their whole transparency mask.** The last tile of the mask came out transparent: up to
+  256 x 256 pixels in the lower right corner of an image with NoData values or a mask of its own,
+  and of an elevation model with a mask. The values below it are intact, but such a COG has to be
+  made again from its original. In rasters of up to 256 x 256 pixels nothing was visible at all, with
+  an alpha band too. The fault is in 0.12.0 and 0.13.0, and for those small rasters also in earlier
+  versions. Elevation models that keep their NoData value, thematic data, plain GeoTIFFs
+  (`--cog False`) and everything written by `gttk optimize-arc` were not affected
 - **Masks of elevation models stay `PixelIsPoint`.** `gttk optimize -t thematic` wrote
   `AREA_OR_POINT=Area` whatever the input said, so a mask of 9001 x 9001 posts claimed half a cell
   of each neighboring tile. Thematic data now keep the `Point` of their input, per file in a

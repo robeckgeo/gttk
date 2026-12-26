@@ -105,7 +105,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-1955 tests total (1644 unit, 109 integration, 70 E2E, 13 benchmark smoke, 119 doctests -- 110 in `gttk/`
+1968 tests total (1644 unit, 122 integration, 70 E2E, 13 benchmark smoke, 119 doctests -- 110 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests
@@ -188,6 +188,7 @@ tools are the conda environment's; skipped on Windows, where the real OSGeo4W is
 Product headers and exit status:
 - `test_product_header.py` (integration) - a producer's `TIFFTAG_SOFTWARE` survives `--software-stamp False`, the input's GEO_METADATA arrives byte for byte, a `--geo-metadata` record is embedded readable and C14N-equal, NoData posts keep their bits through rounding
 - `test_raster_type.py` (integration) - thematic data keep the input's PixelIsPoint, per file in a directory run, and `--raster-type` has the last word
+- `test_internal_masks.py` (integration) - what the input shows, the output shows: NoData, a mask or an alpha band, in one tile and in several, COG and GeoTIFF, pixel by pixel
 - `test_geo_metadata_writer.py` - the record reader: pretty-printed, C14N-verified, UTF-8 whatever the file was, errors for a missing, malformed or oversize record
 - `test_main_dispatch.py` - `main()` passes a tool's status on; a requested report, `.aux.xml` or record that is not produced raises
 - `test_optimize_exit_codes.py` (E2E) - `python -m gttk optimize` exits non-zero on every failure path and 0 on a finished-product run whose header is checked tag by tag
