@@ -857,6 +857,11 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
     if _ovr_warning and _ovr_warning != _pred_warning:
         logger.warning(f"Overview {_ovr_warning[0].lower()}{_ovr_warning[1:]}")
 
+    # Decided per file, as a directory run hands the same arguments from one to the next.
+    if 'raster_type' not in args.explicit_fields:
+        args.raster_type = default_raster_type_for(
+            args.product_type, info.get('metadata', {}).get('', {}).get('AREA_OR_POINT'))
+
     # Nobody typed these flags -- they came from a dialog, or from the profile -- so
     # saying where each one came from matters more here than on the command line.
     _clamp_notes = {}

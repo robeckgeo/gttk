@@ -222,6 +222,11 @@ _PROVENANCE_ALWAYS = {
     'nodata': 'inherited from the input file',
 }
 
+#: Defaults of a single product type that depend on the input.
+_PROVENANCE_BY_TYPE = {
+    ('raster_type', PT.THEMATIC.value): 'Point where the input is Point',
+}
+
 #: Rules _resolve_defaults applies that comparing across product types cannot reveal.
 #: Consulted only once a value is actually in play, so an unused option still reads
 #: as 'not used by <codec>'.
@@ -255,6 +260,8 @@ def _provenance(field: str, args, *, concrete: bool = False) -> str:
     """
     if field in _PROVENANCE_ALWAYS:
         return _PROVENANCE_ALWAYS[field]
+    if (field, args.product_type) in _PROVENANCE_BY_TYPE:
+        return _PROVENANCE_BY_TYPE[field, args.product_type]
     if getattr(args, field, None) is None:
         # Two different reasons a value is absent, and saying the wrong one misleads:
         # --decimals is unset for thematic because rounding class codes is meaningless,

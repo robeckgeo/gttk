@@ -21,6 +21,7 @@ Classes:
 """
 from enum import Enum
 import math
+from typing import Optional
 
 # --- Helper Accessors ---
 
@@ -39,13 +40,20 @@ def default_level_for(algorithm: str):
 def default_predictor_for(product_type: str):
     return DEFAULT_PREDICTOR_BY_TYPE.get(product_type, DEFAULT_DEM_PREDICTOR)
 
-def default_raster_type_for(product_type: str) -> str:
+def default_raster_type_for(product_type: str, source: Optional[str] = None) -> str:
     """AREA_OR_POINT for a product type, in GDAL's own spelling.
 
     Elevation-like surfaces sample a value *at* a grid node (PixelIsPoint); imagery
     and class rasters cover an *area* (PixelIsArea).  Callers may override; see
     ``--raster-type``.
+
+    ``source`` is the input's own AREA_OR_POINT, and thematic data keep its Point: a
+    mask of an elevation model has the model's nodes, 9001 of them from one integer
+    degree to the next.  As areas, its outer cells would reach half a cell into the
+    neighboring tiles.
     """
+    if product_type == ProductType.THEMATIC.value and (source or '').strip().lower() == 'point':
+        return 'Point'
     return DEFAULT_RASTER_TYPE_BY_TYPE.get(product_type, 'Area')
 
 def default_overview_resampling_for(product_type: str):
@@ -204,7 +212,8 @@ DEFAULT_OVERVIEW_RESAMPLING_BY_TYPE = {
 }
 
 # AREA_OR_POINT by product_type.  Duplicated as an inline expression in three places
-# before this table existed; keep those calling default_raster_type_for().
+# before this table existed; keep those calling default_raster_type_for(), which also
+# knows when the input's own value stands.
 DEFAULT_RASTER_TYPE_BY_TYPE = {
     ProductType.DEM.value: 'Point',
     ProductType.ERROR.value: 'Point',

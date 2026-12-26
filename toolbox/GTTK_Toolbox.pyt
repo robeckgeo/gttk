@@ -799,7 +799,9 @@ class OptimizeCompression:
         if defaults is None:
             return
 
-        parameters[3].value = ("PixelIsPoint" if defaults.raster_type == 'Point'
+        # Empty for thematic data: the raster type then depends on the input (PixelIsPoint stays).
+        parameters[3].value = (None if selected_type_key == PT.THEMATIC.value
+                               else "PixelIsPoint" if defaults.raster_type == 'Point'
                                else "PixelIsArea")
         parameters[7].value = defaults.quality or C.DEFAULT_QUALITY
         # The predictor box stays populated even for a codec that ignores it, so fall
@@ -868,8 +870,7 @@ class OptimizeCompression:
             input_path = parameters[0].valueAsText
         output_path = parameters[1].valueAsText
         product_type = PRODUCT_TYPE.code(parameters[2].valueAsText) or PT.DEM.value
-        raster_type_desc = parameters[3].valueAsText
-        raster_type = 'point' if raster_type_desc == 'PixelIsPoint' else 'area'
+        raster_type = {'PixelIsPoint': 'point', 'PixelIsArea': 'area'}.get(parameters[3].valueAsText)
         vertical_srs_name = parameters[4].valueAsText
 
         # Handle NoData safely

@@ -105,7 +105,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-1940 tests total (1635 unit, 103 integration, 70 E2E, 13 benchmark smoke, 119 doctests -- 110 in `gttk/`
+1955 tests total (1644 unit, 109 integration, 70 E2E, 13 benchmark smoke, 119 doctests -- 110 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests
@@ -183,10 +183,11 @@ Toolbox language coverage:
 ArcGIS path coverage (POSIX, through `tests/fixtures/fake_osgeo4w.py`, an OSGeo4W-shaped tree whose
 tools are the conda environment's; skipped on Windows, where the real OSGeo4W is the fixture):
 - `test_gdal_runner_fake_osgeo4w.py` - the isolated environment, command resolution, the stdin payload protocol and projection extraction, run for real
-- `test_optimize_arc_on_linux.py` - `optimize-arc`'s orchestration end to end: a DEM to a COG with a compound CRS and PAM statistics, an RGBA image to an internal mask, an input named like a Python statement, a NaN-NoData DEM rounded with its producer's `TIFFTAG_SOFTWARE` kept, an explicit GEO_METADATA record embedded
+- `test_optimize_arc_on_linux.py` - `optimize-arc`'s orchestration end to end: a DEM to a COG with a compound CRS and PAM statistics, an RGBA image to an internal mask, an input named like a Python statement, a NaN-NoData DEM rounded with its producer's `TIFFTAG_SOFTWARE` kept, an explicit GEO_METADATA record embedded, a directory of masks that keep their own raster types
 
 Product headers and exit status:
 - `test_product_header.py` (integration) - a producer's `TIFFTAG_SOFTWARE` survives `--software-stamp False`, the input's GEO_METADATA arrives byte for byte, a `--geo-metadata` record is embedded readable and C14N-equal, NoData posts keep their bits through rounding
+- `test_raster_type.py` (integration) - thematic data keep the input's PixelIsPoint, per file in a directory run, and `--raster-type` has the last word
 - `test_geo_metadata_writer.py` - the record reader: pretty-printed, C14N-verified, UTF-8 whatever the file was, errors for a missing, malformed or oversize record
 - `test_main_dispatch.py` - `main()` passes a tool's status on; a requested report, `.aux.xml` or record that is not produced raises
 - `test_optimize_exit_codes.py` (E2E) - `python -m gttk optimize` exits non-zero on every failure path and 0 on a finished-product run whose header is checked tag by tag

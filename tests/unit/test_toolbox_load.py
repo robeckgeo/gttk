@@ -26,6 +26,9 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from osgeo import gdal
+
+from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
 
 pytestmark = pytest.mark.unit
 
@@ -125,6 +128,33 @@ class TestToolboxLoads:
         assert report['opening'] == 'DEFLATE'
         assert report['imagery'] == 'JPEG'
         assert report['settled'] == ['Error Model', '2 - Horizontal differencing']
+
+    def test_thematic_data_leave_the_raster_type_to_the_input(self, tmp_path):
+        """What the dialog hands over counts as the user's choice and would override the
+        input's PixelIsPoint, so the box stays empty until somebody picks a value."""
+        source = tmp_path / 'mask.tif'
+        MockGeoTIFF(width=16, height=16, data_type=gdal.GDT_Byte).save_to_file(source)
+        report = run(f'''
+            module = load({str(PYT)!r})
+            PT, given, report = module.PT, [], {{}}
+            module.oc.optimize_compression = given.append
+            class Messages:
+                addMessage = addWarningMessage = addErrorMessage = lambda self, message: None
+            tool = module.OptimizeCompression()
+            params = tool.getParameterInfo()
+            params[0].value, params[1].value = {str(source)!r}, {str(tmp_path / 'out.tif')!r}
+            tool.updateParameters(params)
+            for name, product_type, choice in (("dem", PT.DEM, None), ("thematic", PT.THEMATIC, None),
+                                               ("chosen", PT.THEMATIC, "PixelIsArea")):
+                params[2].value = module.PRODUCT_TYPE.label(product_type.value)
+                params[4].value = params[4].filter.list[0]
+                tool.updateParameters(params)
+                params[3].value = choice or params[3].value
+                tool.execute(params, Messages())
+                report[name] = [params[3].value, "raster_type" in given[-1].explicit_fields]
+            print(json.dumps(report))
+        ''', env={'GTTK_LANG': 'en'})
+        assert report == {'dem': ['PixelIsPoint', True], 'thematic': [None, False], 'chosen': ['PixelIsArea', True]}
 
 
 class TestThisCheckoutWins:

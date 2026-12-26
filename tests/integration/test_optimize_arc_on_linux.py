@@ -30,6 +30,7 @@ from gttk.utils.config_loader import config
 from gttk.utils.script_arguments import OptimizeArguments
 from tests.fixtures.fake_osgeo4w import build_fake_osgeo4w
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
+from tests.integration.test_raster_type import raster_types, write_mask
 
 pytestmark = [pytest.mark.integration,
               pytest.mark.skipif(os.name == 'nt', reason='the fake OSGeo4W is POSIX-only; Windows has the real one')]
@@ -90,6 +91,21 @@ class TestImageThroughTheTree:
         ds = gdal.Open(str(out))
         assert ds.GetMetadataItem('LAYOUT', 'IMAGE_STRUCTURE') == 'COG'
         assert ds.GetRasterBand(1).GetMaskFlags() & gdal.GMF_PER_DATASET
+
+
+class TestMaskThroughTheTree:
+
+    def test_every_file_of_a_directory_keeps_its_own_raster_type(self, configured, tmp_path):
+        """The walk hands one set of arguments from file to file, so nothing may stick to it."""
+        (tmp_path / 'in').mkdir()
+        expected = {'a.tif': 'Point', 'b.tif': 'Area', 'c.tif': 'Point'}
+        for name, raster_type in expected.items():
+            write_mask(tmp_path / 'in' / name, raster_type)
+        for given, result in ((None, expected), ('area', dict.fromkeys(expected, 'Area'))):
+            out = tmp_path / f'out_{given}'
+            _optimize(tmp_path / 'in', out, product_type='thematic', vertical_srs=None, write_pam_xml=False,
+                      raster_type=given)
+            assert raster_types(out) == result
 
 
 class TestProductHeaderThroughTheTree:

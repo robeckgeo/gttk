@@ -225,7 +225,7 @@ This powerful tool combines multiple optimization techniques into a single, stre
 - **Internal overview generation** with optimized tiling and resampling
 - **NoData value remapping** and validation for data type compatibility
 - **Custom vertical datum support** (EPSG codes, names, or WKT strings)
-- **PixelIsPoint vs PixelIsArea** automatic assignment by product type with override option
+- **PixelIsPoint vs PixelIsArea** automatic assignment by product type with override option; masks of an elevation model stay on its posts
 - **Metadata preservation and enhancement** including external XML embedding
 - **GeoTIFF v1.1 compliance** with WKT2 spatial reference encoding
 - **Esri compatibility**: Automatic EPSG code lookup for non-standard CRS
@@ -273,7 +273,7 @@ This powerful tool combines multiple optimization techniques into a single, stre
 omit the flag. These are those values — exactly what a bare
 `gttk optimize -t TYPE -i in.tif -o out.tif` produces:
 
-| `-t` | `-a` | `-p` | `-d` | `-z` * | `--mask-nodata` | `--mask-alpha` | `--overview-resampling` | `--raster-type` |
+| `-t` | `-a` | `-p` | `-d` | `-z` * | `--mask-nodata` | `--mask-alpha` | `--overview-resampling` | `--raster-type` † |
 |---|---|---|---|---|---|---|---|---|
 | `dem` | DEFLATE | 2 | 2 | 0.01 | False | True | BILINEAR | Point |
 | `error` | DEFLATE | 2 | 1 | 0.1 | False | True | BILINEAR | Point |
@@ -284,6 +284,9 @@ omit the flag. These are those values — exactly what a bare
 \* `-z` applies only when you select `-a LERC`; the column shows what LERC would use.
 LERC is not offered for `image`, and must stay lossless (`0`) for `thematic` — a
 non-zero tolerance merges adjacent class codes and is rejected.
+
+† `thematic` data keep the `Point` of their input: a mask of an elevation model has the model's
+posts, and as `Area` its outer cells would reach half a cell into the neighboring tiles.
 
 Some defaults follow the codec rather than the product type: `-p` and `-d` apply to
 LZW/DEFLATE/ZSTD only, `-q` (`90`) to JPEG/JXL only, and `-l` is `6` for DEFLATE and

@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Masks of elevation models stay `PixelIsPoint`.** `gttk optimize -t thematic` wrote
+  `AREA_OR_POINT=Area` whatever the input said, so a mask of 9001 x 9001 posts claimed half a cell
+  of each neighboring tile. Thematic data now keep the `Point` of their input, per file in a
+  directory run and in the ArcGIS path too; everything else about `--raster-type` is unchanged. In
+  the ArcGIS dialog the *Raster Type* box stays empty for thematic data until a value is picked
+
 ## [0.13.0] - 2026-10-22
 
 ### Added

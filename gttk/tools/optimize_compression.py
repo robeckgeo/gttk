@@ -262,6 +262,10 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
     if _ovr_warning and _ovr_warning != _pred_warning:
         logger.warning(f"Overview {_ovr_warning[0].lower()}{_ovr_warning[1:]}")
 
+    # A default can also depend on the input: a mask on the nodes of a DEM stays there.
+    if 'raster_type' not in args.explicit_fields:
+        args.raster_type = oc.default_raster_type_for(args.product_type, source_metadata.get('AREA_OR_POINT'))
+
     # Logged here rather than on entry: the clamp above is the one decision that cannot
     # be described from the flags alone, so reporting the settings before it would print
     # a predictor the run does not use.

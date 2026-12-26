@@ -199,7 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
         georef = p.add_argument_group('georeferencing and metadata')
         georef.add_argument('-r', '--raster-type', type=str.lower, choices=['point', 'area'], dest='raster_type',
                             help=f"Override raster type ('point' for PixelIsPoint, 'area' for PixelIsArea). "
-                                 f"Default: {ch.default_clause('raster_type').lower()}.")
+                                 f"Default: {ch.default_clause('raster_type').lower()}; "
+                                 f"thematic stays 'point' where the input is.")
         georef.add_argument('-s', '--vertical-srs', type=str, default=None, dest='vertical_srs', help="Vertical SRS, e.g. EPSG:5703. Required for 'dem'.")
         georef.add_argument('-g', '--geo-metadata', type=bool_or_path, default=False, metavar='BOOL|PATH', dest='geo_metadata',
                             help='Embed an XML metadata record in the GEO_METADATA tag: True embeds the external XML '

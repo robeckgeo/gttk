@@ -47,12 +47,12 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 1,940
+- **Total Tests**: 1,955
 - **Success Rate**: 100%
 - **Test Categories**:
-  - Unit Tests: 1,635 tests (models, processors, extractors, formatters, utilities)
+  - Unit Tests: 1,644 tests (models, processors, extractors, formatters, utilities)
   - Doctests: 119 (110 in `gttk/`, 9 in `tests/`)
-  - Integration Tests: 103 tests (metadata workflows, statistics validation)
+  - Integration Tests: 109 tests (metadata workflows, statistics validation)
   - E2E Tests: 70 tests (CLI commands)
   - Benchmark smoke tests: 13 tests (every statistics benchmark, once at 256×256)
 
@@ -107,11 +107,11 @@ tests/
 │   └── statistics_helpers.py                    # Statistics test utilities
 ├── unit/                                        # Unit tests (1,635)
 │   ├── test_data_models.py                      # Data classes (129)
-│   ├── test_cli_help.py                         # Rendered command-line help (99)
+│   ├── test_cli_help.py                         # Rendered command-line help (102)
 │   ├── test_readme_option_tables.py             # README option tables pinned to the parser (14)
 │   ├── test_geotiff_processor.py                # GeoTIFF processing; NoData at the band's precision (77)
 │   ├── test_i18n.py                             # Toolbox language detection & catalogs (67)
-│   ├── test_overview_control.py                 # Overview & thread control on the COG path (61)
+│   ├── test_overview_control.py                 # Overview & thread control on the COG path (66)
 │   ├── test_gdal_scripts.py                     # Scripts run under OSGeo4W take paths from argv (59)
 │   ├── test_srs_logic.py                        # SRS/CRS logic (58)
 │   ├── test_validation_extractors.py            # Validation value extraction (58)
@@ -152,7 +152,7 @@ tests/
 │   ├── test_optimize_arc_wiring.py              # ArcGIS optimize path wiring (6)
 │   ├── test_versions.py                         # One version number, in every place it is written (7)
 │   ├── test_pytest_config.py                    # Coverage opt-in & the CI policy pinned (6)
-│   ├── test_toolbox_load.py                     # Loading the .pyt the way ArcGIS Pro does; PROJ under both names (9)
+│   ├── test_toolbox_load.py                     # Loading the .pyt the way ArcGIS Pro does; PROJ under both names (10)
 │   ├── test_scratch_locations.py                # Scratch files never land in the working directory (4)
 │   ├── test_statistics_accuracy.py              # OnlineStatistics against NumPy, block by block (4)
 │   ├── test_statistics_passes.py                # optimize reads the raster once for statistics (5)
@@ -174,8 +174,9 @@ tests/
 │   ├── test_statistics_phase2_accuracy.py       # Blocked path against NumPy and the fast path (12)
 │   ├── test_workspace_location.py               # Memory or disk, the output is the same, and disk is really taken (4)
 │   ├── test_gdal_runner_fake_osgeo4w.py         # gdal_runner run for real through a fake OSGeo4W (8)
-│   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux (5)
+│   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux (6)
 │   ├── test_product_header.py                   # A producer's header survives optimize (9)
+│   ├── test_raster_type.py                      # A mask of an elevation model stays PixelIsPoint (5)
 │   ├── test_concurrent_optimize.py              # Two runs on two threads give the sequential outputs (5)
 │   ├── test_statistics_blocked_path.py          # Block-based statistics (9)
 │   └── test_statistics_native_dtype.py          # Native dtype statistics (9)

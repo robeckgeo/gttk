@@ -267,6 +267,14 @@ class TestResolvedSettingsBlock:
         args = OptimizeArguments(product_type='dem', vertical_srs='EPSG:5703')
         assert 'Float32' in ch.render_resolved_settings(args, data_type='Float32')
 
+    @pytest.mark.parametrize('product_type,given,expected', [
+        ('thematic', None, 'Point where the input is Point'), ('thematic', 'area', 'set by you'),
+        ('image', None, 'profile: image'),
+    ])
+    def test_says_when_the_input_decides_on_the_raster_type(self, product_type, given, expected):
+        block = ch.render_resolved_settings(OptimizeArguments(product_type=product_type, raster_type=given))
+        assert expected in self._row(block, '--raster-type')
+
     def test_same_shape_as_show_defaults(self):
         """One renderer, so the two blocks stay comparable."""
         runtime = self._block()
@@ -324,7 +332,7 @@ class TestReadmeMatchesResolver:
                 '`--mask-nodata`': ('mask_nodata', {}),
                 '`--mask-alpha`': ('mask_alpha', {}),
                 '`--overview-resampling`': ('overview_resampling', {}),
-                '`--raster-type`': ('raster_type', {}),
+                '`--raster-type` †': ('raster_type', {}),
             },
             'spelling': {},
         },
@@ -339,7 +347,7 @@ class TestReadmeMatchesResolver:
                 'Enmascarar NoData': ('mask_nodata', {}),
                 'Banda alfa a máscara': ('mask_alpha', {}),
                 'Remuestreo de pirámides': ('overview_resampling', {}),
-                'Tipo de ráster': ('raster_type', {}),
+                'Tipo de ráster †': ('raster_type', {}),
             },
             'spelling': {'True': 'Sí', 'False': 'No', 'Point': 'PixelIsPoint',
                          'Area': 'PixelIsArea', 'none': 'ninguno'},

@@ -197,6 +197,13 @@ class TestThematicLerc:
         assert args.raster_type == expected
         assert oc.default_raster_type_for(product_type) == expected
 
+    @pytest.mark.parametrize("product_type,source,expected", [
+        ('thematic', 'Point', 'Point'), ('thematic', 'Area', 'Area'), ('thematic', None, 'Area'),
+        ('image', 'Point', 'Area'), ('dem', 'Area', 'Point'),
+    ])
+    def test_only_thematic_data_keep_the_point_of_the_input(self, product_type, source, expected):
+        assert oc.default_raster_type_for(product_type, source) == expected
+
 
 class TestLevelResolution:
     """LERC_DEFLATE/LERC_ZSTD carry a level for their entropy stage exactly as the

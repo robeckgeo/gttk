@@ -187,7 +187,7 @@ reiniciar ArcGIS Pro.
 Estos son los valores con los que se rellena el cuadro de diálogo de *Optimizar compresión* al
 elegir cada tipo de producto (los mismos que usa `gttk optimize -t TIPO` sin más opciones):
 
-| Tipo (`-t`) | Algoritmo | Predictor | Decimales | Error Z máx. (LERC) * | Enmascarar NoData | Banda alfa a máscara | Remuestreo de pirámides | Tipo de ráster |
+| Tipo (`-t`) | Algoritmo | Predictor | Decimales | Error Z máx. (LERC) * | Enmascarar NoData | Banda alfa a máscara | Remuestreo de pirámides | Tipo de ráster † |
 |---|---|---|---|---|---|---|---|---|
 | `dem` (Modelo digital de elevación) | DEFLATE | 2 | 2 | 0.01 | No | Sí | BILINEAR | PixelIsPoint |
 | `error` (Modelo de error) | DEFLATE | 2 | 1 | 0.1 | No | Sí | BILINEAR | PixelIsPoint |
@@ -198,6 +198,10 @@ elegir cada tipo de producto (los mismos que usa `gttk optimize -t TIPO` sin má
 \* El error Z máximo solo se usa al elegir el algoritmo LERC; la columna muestra el valor que
 LERC usaría. LERC no se ofrece para `image` y en `thematic` debe ser sin pérdida (`0`): una
 tolerancia distinta de cero fusiona códigos de clase vecinos y se rechaza.
+
+† Los datos `thematic` conservan PixelIsPoint si la entrada lo tiene; por eso el cuadro de diálogo
+deja vacía la casilla. Una máscara de un modelo de elevación tiene los mismos puntos que el modelo;
+como PixelIsArea, sus celdas exteriores entrarían media celda en las teselas vecinas.
 
 Otros valores dependen del códec y no del tipo de producto: el predictor y los decimales solo
 se aplican a LZW, DEFLATE y ZSTD; la calidad (`90`) solo a JPEG y JXL; el nivel es `6` para
