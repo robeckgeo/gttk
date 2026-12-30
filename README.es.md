@@ -230,8 +230,9 @@ Un resumen de las recomendaciones de la [guía completa](README.md#user-recommen
 **Elección del algoritmo**
 
 - **Imágenes multibanda (ortofotos, mapas base):** JPEG con calidad 90 (el predeterminado) o
-  JXL con calidad 90, que comprime alrededor de un 25 % mejor, admite 16 bits y puede ser sin
-  pérdida. Convierta la banda alfa en máscara interna (predeterminado).
+  JXL con calidad 90, que comprime alrededor de un 25 % mejor y puede ser sin pérdida. Con 11 o
+  12 bits en un archivo de 16, y con valores de punto flotante, use JXL sin pérdida (calidad
+  100). Convierta la banda alfa en máscara interna (predeterminado).
 - **Elevación y datos científicos:** DEFLATE es el predeterminado (buena compresión y máxima
   compatibilidad); ZSTD comprime igual o mejor y es mucho más rápido cuando el software lo
   admite; LZW solo por compatibilidad con software antiguo; LERC ofrece compresión con
@@ -247,7 +248,8 @@ Un resumen de las recomendaciones de la [guía completa](README.md#user-recommen
 pseudoprecisión y mejora mucho la compresión: 2 decimales (1 cm) para un MDE, 1 decimal
 (10 cm) para un modelo de error, sin redondeo para datos científicos. Un Float32 solo
 conserva unos 7 dígitos significativos, así que pedir más decimales de los que el tipo de
-dato puede representar no aporta nada. En un modelo de error, 0 significa "sin error": los
+dato puede representar no aporta nada. Para no redondear, deje vacío el campo *Decimales para el
+redondeo*, o use `-d none` en la línea de comandos. En un modelo de error, 0 significa "sin error": los
 errores positivos que se redondearían a 0 toman el valor del paso más pequeño (0.1 con un
 decimal), y un valor negativo detiene la ejecución, porque suele ser un NoData sin declarar.
 
@@ -263,7 +265,11 @@ la compresión de la imagen principal, de modo que un archivo ZSTD no lleva pir�
 
 **Calidad JXL.** GTTK traduce la calidad 0-100 al parámetro de distancia de JPEG XL con la
 regla `distancia = (100 - calidad) × 0.1`: 100 es matemáticamente sin pérdida, 90 es
-visualmente sin pérdida (el punto de equilibrio recomendado) y 75 equivale a un JPEG web.
+visualmente sin pérdida (el punto de equilibrio recomendado) y 75 equivale a un JPEG web. JXL
+mide el error en una escala fija: de 0 a 65535 en imágenes de 16 bits y de 0 a 1 en valores de
+punto flotante. Una imagen de 11 bits es casi negra en esa escala y pierde mucho más detalle del
+que indica la calidad; GTTK lo advierte. Los valores de punto flotante se guardan siempre sin
+pérdida, y una calidad menor que 100 detiene la ejecución.
 
 ## Línea de comandos y desarrollo
 

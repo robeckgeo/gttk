@@ -9,19 +9,84 @@
 # ******************************************************************************
 
 """
-XML to Markdown and HTML Table Conversion Utilities.
+Text in Reports, and XML to Markdown Table Conversion.
 
-This module specializes in converting hierarchical XML structures into human-readable,
-flat tables, formatted as either Markdown or HTML. It mimics the visual style of
-Microsoft XML Notepad, using icons and indentation to represent the XML tree
-structure in a tabular format.
+The reports are markdown that becomes HTML, and most of what they show is free text from a
+file: tags, names, metadata records. `literal` makes such a text read exactly as it stands in
+the file; `table_row` does so for every cell of a row, and `code_block` keeps a whole text in
+one block. What GTTK writes itself as markup is `Markup`, which they leave alone.
+
+The XML tables turn a hierarchical XML structure into a flat, readable table. They mimic the
+visual style of Microsoft XML Notepad, using icons and indentation to represent the XML tree.
 """
-from typing import List, Set, Dict, Any, Optional
+from typing import List, Set, Dict, Any, Iterable, Optional
 import lxml.etree as etree
 from gttk.utils.xml_safety import untrusted_parser
 from lxml.etree import ElementBase
 from gttk.utils.contexts import output_format_context
 import re
+import sys
+
+
+class Markup(str):
+    """Markdown or HTML that GTTK wrote itself. `literal` returns it unchanged.
+
+    Joined with other text it becomes a plain `str` again, so what is added to it is
+    escaped: markup has to be wrapped as a whole, never in parts.
+    """
+    __slots__ = ()
+
+
+# What markdown reads as markup: a backslash that escapes something or ends the text, code,
+# emphasis, links and images, HTML, table cells and strikethrough, an underscore at the edge of
+# a word, an entity, and the number signs that end a heading.
+_MARKUP = re.compile(r'\\(?=[!-/:-@\[-`{-~]|$)|[`*\[<|~]|(?<!\w)_|_(?!\w)|&(?=#?\w+;)|#+$')
+
+
+def literal(value: Any) -> str:
+    """
+    A text as it stands in a file, for a table cell, a paragraph or a heading of a report.
+
+    Every character that markdown would read as markup gets a backslash, so the text reads the
+    same in the HTML report and in the markdown file. Lines are kept with `<br>`. A `Markup`
+    is GTTK's own and stays as it is.
+
+    Example:
+        >>> print(literal('<b>5 m</b> | dem_1.tif'))
+        \\<b>5 m\\</b> \\| dem_1.tif
+        >>> literal('AREA_OR_POINT')
+        'AREA_OR_POINT'
+    """
+    if isinstance(value, Markup):
+        return str(value)
+    return '<br>'.join(_MARKUP.sub(r'\\\g<0>', line) for line in str(value).splitlines())
+
+
+def table_row(cells: Iterable[Any]) -> str:
+    """
+    One row of a markdown table, whose cells read exactly as given.
+
+    Example:
+        >>> print(table_row(['Unit', 'kg|m2', Markup('*none*')]))
+        | Unit | kg\\|m2 | *none* |
+    """
+    return f"| {' | '.join(literal(cell) for cell in cells)} |"
+
+
+def colored(text: Any, color: Optional[str]) -> Any:
+    """The text of a cell in a color, or as it is without a color or without a text."""
+    return Markup(f'<span style="color: {color}">{literal(text)}</span>') if color and text else text
+
+
+def code_block(text: str, language: str = '') -> str:
+    """
+    A fenced code block that holds the whole text.
+
+    The fence is longer than any run of backticks in the text, so that no line of it can
+    end the block early.
+    """
+    fence = '`' * max(3, 1 + max((len(run) for run in re.findall('`+', text)), default=0))
+    return f"{fence}{language}\n{text}\n{fence}"
 
 SIMPLIFIABLE_CHILD_TAGS: Set[str] = {'characterstring', 'boolean', 'real', 'decimal', 'integer'}
 
@@ -73,30 +138,55 @@ def format_tag_for_markdown(tag: str) -> str:
     """
     return tag.rsplit('}', 1)[-1] if '}' in tag else tag
 
-def _create_attribute_rows(attributes: Dict[str, str], indent: str, is_html: bool) -> List[str]:
+def _children(element: ElementBase) -> List[ElementBase]:
+    """The child elements, without the comments and processing instructions between them."""
+    return [child for child in element if isinstance(child.tag, str)]
+
+def _text_of(element: ElementBase) -> str:
+    """The text of a leaf, whole even where a comment or processing instruction splits it."""
+    parts = [element.text] + [node.tail for node in element if not isinstance(node.tag, str)]
+    return ''.join(part or '' for part in parts).strip()
+
+_XML_ENTITIES = {'lt': '<', 'gt': '>', 'amp': '&', 'apos': "'", 'quot': '"'}
+#: The characters that XML has. A lone surrogate, for one, could not even be written to a report.
+_XML_CHARACTER = re.compile('[\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]')
+
+def _decoded(text: str) -> str:
+    """
+    The value of a GDAL_METADATA item as GDAL reads it.
+
+    GDAL escapes a value itself before it writes it as XML, which escapes it once more, and
+    undoes both when it reads. A number that names no character stays as it is.
+
+    Example:
+        >>> _decoded('R&amp;amp;G'), _decoded('5 &lt; 6 &#109;')
+        ('R&amp;G', '5 < 6 m')
+    """
+    def character(match: re.Match) -> str:
+        name = match[1]
+        if name in _XML_ENTITIES:
+            return _XML_ENTITIES[name]
+        code = int(name[2:], 16) if name[1] in 'xX' else int(name[1:])
+        return chr(code) if code <= sys.maxunicode and _XML_CHARACTER.match(chr(code)) else match[0]
+    return re.sub(r'&(lt|gt|amp|apos|quot|#[xX][0-9a-fA-F]{1,8}|#[0-9]{1,8});', character, text)
+
+def _indent(level: int, is_html: bool) -> str:
+    # A browser collapses ordinary spaces.
+    return ('\u00a0' * 4 if is_html else '  ') * level
+
+def _create_attribute_rows(attributes: Dict[str, str], level: int, is_html: bool) -> List[str]:
     """Creates a list of markdown table rows for an element's attributes."""
-    rows: List[str] = []
-    attr_indent = "&nbsp;&nbsp;&nbsp;&nbsp;" if is_html else "  "
-    for attr, value in attributes.items():
-        attr_name = format_tag_for_markdown(attr)
-        rows.append(f"| {indent}{attr_indent}{ICONS['attr']} {attr_name} | {value.replace('|', ', ')} |")
-    return rows
+    return [table_row([f"{_indent(level + 1, is_html)}{ICONS['attr']} {format_tag_for_markdown(attr)}", value])
+            for attr, value in attributes.items()]
 
 def traverse_and_print(element: ElementBase, level: int = 0, is_html: bool = False) -> List[str]:
     """
     Recursively traverses the XML tree and returns a list of table rows.
     """
     rows: List[str] = []
-    indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * level if is_html else "  " * level
+    indent = _indent(level, is_html)
     tag = format_tag_for_markdown(element.tag)
-    
-    # Handle text with newlines properly - convert to <br> for HTML tables
-    if element.text and element.text.strip():
-        text = element.text.strip().replace("|", ", ")
-        # Convert newlines to <br> to keep table structure intact
-        text = text.replace('\n', '<br>')
-    else:
-        text = ""
+    children = _children(element)
 
     # Simplification for code attributes
     is_code_simplifiable = (
@@ -106,74 +196,63 @@ def traverse_and_print(element: ElementBase, level: int = 0, is_html: bool = Fal
 
     # Check for simplification: element with a single child of a specific type and no attributes on the child
     is_child_simplifiable = (
-        len(element) == 1 and
-        format_tag_for_markdown(element[0].tag).lower() in SIMPLIFIABLE_CHILD_TAGS and
-        not element[0].attrib and not list(element[0])
+        len(children) == 1 and
+        format_tag_for_markdown(children[0].tag).lower() in SIMPLIFIABLE_CHILD_TAGS and
+        not children[0].attrib and not _children(children[0])
     )
 
     if is_code_simplifiable:
-        text = element.attrib['codeListValue']
         icon = get_icon_for_tag(tag)
-        rows.append(f"| {indent}{icon} {tag} | {text} |")
+        rows.append(table_row([f"{indent}{icon} {tag}", element.attrib['codeListValue']]))
 
     elif is_child_simplifiable:
         # Treat as a leaf node with the child's text
-        child = element[0]
+        child = children[0]
         child_tag = format_tag_for_markdown(child.tag)
-        if child.text and child.text.strip():
-            text = child.text.strip().replace("|", ", ")
-            # Convert newlines to <br> to keep table structure intact
-            text = text.replace('\n', '<br>')
-        else:
-            text = ""
         icon = get_icon_for_tag(child_tag) # Use child's tag for the icon
         if 'link' in tag or 'url' in tag or 'href' in tag:
             icon = ICONS['url']
-        rows.append(f"| {indent}{icon} {tag} | {text} |")
-        rows.extend(_create_attribute_rows(element.attrib, indent, is_html))
+        rows.append(table_row([f"{indent}{icon} {tag}", _text_of(child)]))
+        rows.extend(_create_attribute_rows(element.attrib, level, is_html))
 
-    elif len(element):
+    elif children:
         # Element with children (parent node)
-        rows.append(f"| {indent}{ICONS['parent']} {tag} | |")
-        rows.extend(_create_attribute_rows(element.attrib, indent, is_html))
+        rows.append(table_row([f"{indent}{ICONS['parent']} {tag}", '']))
+        rows.extend(_create_attribute_rows(element.attrib, level, is_html))
 
         # Recursively process children
-        for child in element:
+        for child in children:
             rows.extend(traverse_and_print(child, level + 1, is_html))
             
     else:
         # Element with no children (leaf node)
         icon = get_icon_for_tag(tag)
-        rows.append(f"| {indent}{icon} {tag} | {text} |")
-        rows.extend(_create_attribute_rows(element.attrib, indent, is_html))
+        rows.append(table_row([f"{indent}{icon} {tag}", _text_of(element)]))
+        rows.extend(_create_attribute_rows(element.attrib, level, is_html))
 
     return rows
 
 def format_value(value: Any) -> str:
-    """Formats a value for table output, applying numeric formatting where appropriate."""
+    """Formats a number for display; any other value becomes its text, unchanged."""
     if isinstance(value, int) :
         return f"{value:,}"
     if isinstance(value, float):
         return f"{value:z,.7g}"
-    val_str = str(value)
-    # Prevents newlines and pipe characters from breaking the table
-    val_str = val_str.replace('|', '<br>').replace('\n', '<br>')
-    return val_str
+    return str(value)
 
-def format_citation(text: Any) -> str:
-    """Formats a citation tag for in-table display."""
-    if not isinstance(text, str):
-        return str(text)
-    # Normalize surrounding whitespace and consecutive pipes to a single pipe,
-    # then convert to a single <br> per separator so fields stack cleanly.
-    cit_str = text.strip()
-    # Remove leading/trailing pipes
-    cit_str = cit_str.strip('|')
-    # Collapse any runs of pipes and optional surrounding whitespace to a single pipe
-    cit_str = re.sub(r"\s*\|+\s*", "|", cit_str)
-    # Finally replace pipe separators with HTML line breaks for table cells
-    cit_str = cit_str.replace('|', '<br>')
-    return cit_str
+def citation_fields(text: Any) -> List[str]:
+    """
+    The fields of a GeoTIFF citation, which a pipe separates.
+
+    Example:
+        >>> citation_fields('NAD83 / UTM zone 10N|NAD83||')
+        ['NAD83 / UTM zone 10N', 'NAD83']
+    """
+    return [field.strip() for field in str(text).split('|') if field.strip()]
+
+def format_citation(text: Any) -> Markup:
+    """Formats a citation for in-table display, one line per field."""
+    return Markup('<br>'.join(literal(field) for field in citation_fields(text)))
 
 def gdal_metadata_to_markdown_table(root: ElementBase, sample_color_map: Optional[Dict[str, str]] = None, enable_styling: bool = False) -> str:
     """
@@ -184,7 +263,7 @@ def gdal_metadata_to_markdown_table(root: ElementBase, sample_color_map: Optiona
     for item in root.findall('Item'):
         attrs = dict(item.attrib)
         all_attrs.update(attrs.keys())
-        items_data.append({'attrs': attrs, 'value': item.text.strip() if item.text else ''})
+        items_data.append({'attrs': attrs, 'value': _decoded(_text_of(item))})
 
     if not items_data:
         return ""
@@ -198,16 +277,14 @@ def gdal_metadata_to_markdown_table(root: ElementBase, sample_color_map: Optiona
     headers.append('value')
 
     # Build table header and separator
-    header_line = f"| {' | '.join(headers)} |"
+    header_line = table_row(headers)
     separator_line = f"|{'|'.join(['---'] * len(headers))}|"
     
     # Build table rows
     table_rows: List[str] = [header_line, separator_line]
     for item in items_data:
-        # Get raw values for attributes
-        raw_row_values = [item['attrs'].get(h, '') for h in headers if h != 'value']
-        value_str = format_value(item.get('value', ''))
-        
+        row_values = [item['attrs'].get(h, '') for h in headers if h != 'value'] + [item['value']]
+
         # Check for color application
         sample_val = item['attrs'].get('sample')
         color = None
@@ -215,23 +292,7 @@ def gdal_metadata_to_markdown_table(root: ElementBase, sample_color_map: Optiona
             sample_val = sample_val.strip()
             color = sample_color_map.get(sample_val)
 
-        # Build final row values with optional coloring
-        final_row_values = []
-        
-        # Process attribute columns
-        for val in raw_row_values:
-            if color and val:
-                final_row_values.append(f'<span style="color: {color}">{val}</span>')
-            else:
-                final_row_values.append(val)
-        
-        # Process value column
-        if color and value_str:
-            final_row_values.append(f'<span style="color: {color}">{value_str}</span>')
-        else:
-            final_row_values.append(value_str)
-
-        table_rows.append(f"| {' | '.join(final_row_values)} |")
+        table_rows.append(table_row(colored(value, color) for value in row_values))
         
     return "\n".join(table_rows) + "\n"
 
@@ -277,6 +338,6 @@ def xml_to_markdown(xml_content: bytes | str, sample_color_map: Optional[Dict[st
         return f"{header}\n" + "\n".join(table_rows) + "\n"
 
     except etree.XMLSyntaxError as e:
-        return f"Error parsing XML string: {e}"
+        return literal(f"Error parsing XML string: {e}")
     except Exception as e:
-        return f"An unexpected error occurred: {e}"
+        return literal(f"An unexpected error occurred: {e}")

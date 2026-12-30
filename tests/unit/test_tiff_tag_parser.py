@@ -19,6 +19,7 @@ the report -- and, when its lookup file was missing, to name every tag but four
 import logging
 
 import pytest
+from PIL import Image, TiffImagePlugin
 from osgeo import gdal
 
 import gttk.utils.tiff_tag_parser as ttp
@@ -75,3 +76,25 @@ class TestTagNames:
             assert 'only four tags can be named' in caplog.text
         finally:
             ttp.TAG_LOOKUP_ERROR = saved
+
+
+class TestTextOfTags:
+    """The value of a tag is the text of the file, with no markup and no character lost."""
+
+    @pytest.fixture
+    def values(self, tmp_path):
+        ifd = TiffImagePlugin.ImageFileDirectory_v2()
+        ifd[270] = 'x > y'
+        ifd[34665] = {0x9003: '2026:12:30 10:00:00', 0x9286: b'a > b'}
+        Image.new('L', (8, 8)).save(tmp_path / 'exif.tif', tiffinfo=ifd)
+        with ttp.TiffTagParser(tmp_path / 'exif.tif') as parser:
+            return {tag.code: tag.value for tag in parser.get_tags(tag_scope='complete')}
+
+    def test_exif_fields_are_lines_without_markup(self, values):
+        assert values[34665] == 'DateTimeOriginal: 2026:12:30 10:00:00\nUserComment: a > b'
+
+    def test_a_greater_than_sign_keeps_the_space_behind_it(self, values):
+        assert values[270] == 'x > y'
+
+    def test_an_xml_record_still_loses_the_space_between_its_elements(self):
+        assert ttp._sanitize_string('<a>  <b>1</b>\n</a>') == '<a><b>1</b></a>'

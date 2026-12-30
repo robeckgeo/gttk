@@ -133,6 +133,20 @@ class TestSettleForInput:
         assert notes == dict.fromkeys(('predictor', 'overview_predictor'), 'clamped for Int16 data')
         assert [record.levelname for record in caplog.records] == ['WARNING']
 
+    @pytest.mark.parametrize('data_type,given,expected', [
+        ('Float32', {}, 100), ('Float16', {}, 100), ('Float32', {'quality': 100}, 100), ('Byte', {}, 90), ('UInt16', {}, 90),
+        ('Byte', {'quality': 75}, 75), ('Float32', {'algorithm': 'ZSTD'}, None), ('Float32', {'algorithm': 'JPEG'}, 90),
+    ])
+    def test_the_quality_of_an_image(self, data_type, given, expected):
+        """A lossy JXL cuts off floating-point values far above 1, so nobody gets one without asking."""
+        args, notes = self.settle('image', data_type, **{'algorithm': 'JXL', **given})
+        assert args.quality == expected
+        assert notes == ({'quality': f'lossless, for {data_type} data'} if expected == 100 and not given else {})
+
+    def test_a_quality_that_the_data_cannot_take_is_refused(self):
+        with pytest.raises(ProcessingStepFailedError, match='quality 95.*Float32.*--quality 100'):
+            self.settle('image', 'Float32', algorithm='JXL', quality=95)
+
     @pytest.mark.parametrize('product_type,given,expected', [
         ('thematic', None, 'Point'), ('thematic', 'area', 'Area'), ('image', None, 'Area'), ('error', None, 'Point'),
     ])

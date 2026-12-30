@@ -129,9 +129,14 @@ To add a new section type:
 
     ```python
     def render_custom_section(self, data: CustomSectionData) -> str:
-        # Generate markdown
-        return f"### {data.title}\n..."
+        rows = [table_row(["Name", "Value"]), "|---|---|", *(table_row(item) for item in data.data.items())]
+        return f"### {literal(data.title)}\n\n" + "\n".join(rows)
     ```
+
+    Whatever comes from a file goes through `table_row()`, `literal()` or `code_block()` of
+    `gttk/utils/markdown_formatter.py`. The report then shows it as it is written, and no markup
+    in it takes effect. `Markup` is for markup of our own and never for text of a file. The HTML
+    converter is a second barrier: it shows every tag that is not one of ours as text.
 
 4. **Use the builder** to add your section:
 
@@ -263,7 +268,7 @@ same either way.
 8. **SRS Assignment**: Writes the resolved SRS as WKT2. This is an assignment, not a warp: pixels and the geotransform are never touched, so a file's georeferencing cannot shift. GTTK does not reproject; use `gdalwarp` first if you need a different CRS
 9. **Overviews**: For rounded float data with a lossless codec and no mask they are built uncompressed on the intermediate and rounded the same way as the data, then copied into the output; otherwise the COG driver builds them with the stated kernel, and those of a plain GeoTIFF are built once the output is written and closed (GTiff lists its tiles only then: overviews built earlier come out empty)
 10. **Statistics**: One pass over the intermediate, only when `--write-pam-xml` asks for the `.aux.xml` sidecar that its numbers go to; a raster too large for memory is read block by block, so this pass is not free and there is only one of it
-11. **Final Compression and COG Creation**: `_write_cog` puts a virtual file between the intermediate and the COG driver: `gdal.Translate` to VRT with fresh statistics and the resolved SRS, then the units, then `CreateCopy`. The detour is there for the units, because `gdal_translate -stats` drops them (`CopyBandInfo` copies a unit only where it may copy the old statistics too). Everything else comes out as from a single call. A plain GeoTIFF gets its units on the intermediate and is copied from it. The run then checks that the output, and every artifact asked for (the report, the `.aux.xml`), exists, and that every unit arrived in the output itself, with sidecars left out; a missing one is a failure and the exit status says so
+11. **Final Compression and COG Creation**: `_write_cog` puts a virtual file between the intermediate and the COG driver: `gdal.Translate` to VRT with fresh statistics and the resolved SRS, then the units, then `CreateCopy`. The detour is there for the units, because `gdal_translate -stats` drops them (`CopyBandInfo` copies a unit only where it may copy the old statistics too). Everything else comes out as from a single call. A plain GeoTIFF gets its units on the intermediate and is copied from it. The run then checks that the output, and every artifact asked for (the report, the `.aux.xml`), exists, that no tile of the output is missing or cut off (`check_written_tiles`: GDAL only prints what goes wrong in one of its compression threads), and that every unit arrived in the output itself, with sidecars left out; a missing one is a failure and the exit status says so
 
 `gttk optimize-arc` takes the same steps with GDAL's command-line tools and generated scripts, and calls
 the same functions for the units, the settings and the messages. A generated script plays the part of
@@ -303,14 +308,15 @@ That property is what everything else hangs off. `gttk/utils/cli_help.py` expose
 |---|---|
 | `gttk/main.py` | the `Default: ...` clause in each option's help, and the profile table in `optimize`'s epilog |
 | `--show-defaults` | the resolved settings block, including where each value came from |
-| `toolbox/GTTK_Toolbox.pyt` | pre-filling the ArcGIS dialog in `_reset_all_dependents` |
+| `toolbox/GTTK_Toolbox.pyt` | pre-filling the ArcGIS dialog in `_fill_type_fields` and `_fill_codec_fields` |
 
 Some defaults need the raster: the predictor of an error raster and its fallback on integers, the
-raster type of thematic data, the overview kernel of a raster with a palette. `settle_for_input`, in
-the same module, settles them once the file is open, for both optimize paths and once per file. It
-leaves alone what the caller chose, which `explicit_fields` records before the defaults are filled in.
-A caller that passes a default on as if it were a choice defeats that, so the toolbox hands over its
-pre-filled predictor and overview kernel only when they were changed.
+raster type of thematic data, the overview kernel of a raster with a palette, the quality of a JXL
+image of floating-point values. `settle_for_input`, in the same module, settles them once the file is
+open, for both optimize paths and once per file. It leaves alone what the caller chose, which
+`explicit_fields` records before the defaults are filled in, or fails the run when the data cannot
+take the choice. A caller that passes a default on as if it were a choice defeats that, so the toolbox
+hands over its pre-filled quality, predictor, rounding and overview kernel only when they were changed.
 
 **When you change a default, change it in `optimize_constants.py`, `_resolve_defaults` or
 `settle_for_input` and nowhere else.** Help text, the epilog table, the ArcGIS dialog and
@@ -328,6 +334,35 @@ changelog's release heading, which `tests/unit/test_versions.py` holds to the sa
 The modules that stamp reports and `TIFFTAG_SOFTWARE`, and the toolbox label, all import
 it; none looks the metadata up itself. An editable install reports the version it was
 installed with, so after a bump run `pip install -e .` again.
+
+### What the dialogs fill in
+
+`updateParameters` fills in the fields that depend on a new value: on the product type and the codec
+in Optimize, on the reader type in Read Metadata, on the source in Test Compression. It fills in none
+that was given in the same step. "Given" is `altered and not hasBeenValidated`, which `_read_step()`
+in the toolbox works out for every field. A script's call and the run itself go through the same
+method, and there the whole form arrives at once, so an empty field then stays empty.
+
+A tool remembers nothing on its class. Every dialog and script of a session shares the class, and that
+is how the result of one call came to depend on the call before it. As measured with ArcGIS Pro 3.7.1:
+
+- ArcGIS checks the parameters of a script's call two or three times before `execute`, each time with
+  a new tool object. What the method keeps on the object is lost, and what it keeps on the class lives
+  on into the next call.
+- In the first check the values that the script gave are `altered`, and the untouched defaults are not.
+  Before the second, ArcGIS puts the values of the script in again, whatever the first made of them.
+  What the first set in the other fields stays.
+- In the last check all values count as validated. What the method sets there reaches `execute`, even
+  over a value of the script.
+- A list of choices that only the first check fills is gone in the last one, and ArcGIS then takes any
+  value. Validate Metadata reads its products in every check, which takes 2 ms.
+- `None`, `'#'` and `''` in a script all mean the default of the parameter. An empty box, which says
+  no rounding, exists only in the dialog.
+- A folder in the form that does not exist stops the tool with ERROR 000732, also when it is only the
+  default. No dialog may open with a path that a new clone lacks.
+
+`tests/unit/test_toolbox_load.py` runs the method of each tool through a stand-in that behaves in this
+way.
 
 ### Known ArcGIS toolbox divergences
 

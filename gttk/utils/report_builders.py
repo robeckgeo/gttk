@@ -67,7 +67,7 @@ from gttk.utils.geotiff_processor import (
 )
 from gttk.utils.band_units import NO_UNIT, describe_units, read_units
 from gttk.utils.statistics import generate_histogram_base64
-from gttk.utils.markdown_formatter import format_value
+from gttk.utils.markdown_formatter import Markup, format_value
 from gttk.utils.metadata_extractor import MetadataExtractor, PREDICTOR_ABBREV_MAP
 from gttk.utils.script_arguments import OptimizeArguments
 from gttk.utils.section_registry import get_config
@@ -371,7 +371,8 @@ class MetadataReportBuilder(ReportBuilder):
             # Simplified title and footer logic
             ifd_type = "Main Image" if self.page == 0 else "Overview" # Basic logic
             base_title = f"TIFF Tags (IFD {self.page} – {ifd_type})"
-            title = f"Compact* {base_title}" if self.tag_scope == 'compact' else f"Complete* {base_title}"
+            # The asterisk points to the footer. Markup: GTTK's own words, shown as they are.
+            title = Markup(f"{'Compact' if self.tag_scope == 'compact' else 'Complete'}* {base_title}")
             footer = "\\* *Some tags are excluded in compact view.*" if self.tag_scope == 'compact' else "\\* *All TIFF tags are included in the report.*"
             
             presentation_data = TiffTagsData(tags=tags, title=title, footer=footer)
@@ -676,7 +677,7 @@ class ComparisonReportBuilder(ReportBuilder):
         has_quality = any(c in ['JPEG', 'YCbCr JPEG', 'JXL'] for c in [comp_compression, base_compression])
         has_decimals = 'Float' in str(comp_info.data_type)
         has_predictor = any(c in ['LZW', 'DEFLATE', 'ZSTD'] for c in [base_compression, comp_compression])
-        has_lerc = 'LERC' in [comp_compression, base_compression]
+        has_lerc = any('LERC' in c for c in [comp_compression, base_compression])
 
         # --- Build BASE FileInfo ---
         base_quality = None

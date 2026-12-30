@@ -20,7 +20,9 @@ Note: These are slow tests as they perform multiple compression operations.
 import pytest
 import subprocess
 import sys
+from openpyxl import load_workbook
 from osgeo import gdal
+from gttk.tools.test_compression import OUTPUT_COLUMNS
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
 
 
@@ -61,6 +63,25 @@ class TestTestCommand:
         assert (tmp_path / 'test_input_gttk_test').is_dir()
         assert not (tmp_path / 'temp').exists()
         assert 'is ignored' not in result.stdout + result.stderr, 'the baseline row has no vertical frame to give'
+
+    def test_test_with_a_table_saved_by_excel(self, tmp_path):
+        """The user's own test cases, with the byte order mark, line ends and empty cells of Excel."""
+        input_file, table, output_file = tmp_path / 'in.tif', tmp_path / 'cases.csv', tmp_path / 'out.xlsx'
+        MockGeoTIFF(width=128, height=128, data_type=gdal.GDT_Float32, crs='EPSG:32610').save_to_file(input_file)
+        table.write_bytes(('\ufefftype,algorithm,level,predictor,decimals,max_z_error,tile_size,cog,overviews\r\n'
+                           'error,zstd,,,,,,,\r\nscientific,LERC_ZSTD,,,,0.01,256,False,TRUE\r\n,,,,,,,,\r\n'
+                           ).encode('utf-8'))
+
+        result = subprocess.run([
+            sys.executable, '-m', 'gttk', 'test', '-i', str(input_file), '-o', str(output_file), '-c', str(table),
+            '--open-report', 'false'], capture_output=True, text=True, timeout=180, cwd=tmp_path)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        sheet = load_workbook(output_file).active
+        rows = [dict(zip(OUTPUT_COLUMNS, (cell.value for cell in row))) for row in sheet.iter_rows(min_row=3, max_row=12)]
+        tested = [(row['type'], row['algorithm']) for row in rows if row['algorithm'] not in (None, 'NONE')]
+        assert tested == [('error', 'ZSTD'), ('scientific', 'LERC_ZSTD')]
+        assert all(isinstance(row['size (MB)'], (int, float)) for row in rows if row['algorithm'])
 
     def test_test_missing_input(self):
         """Test error handling when input file is missing."""

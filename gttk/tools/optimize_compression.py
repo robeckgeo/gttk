@@ -40,8 +40,8 @@ from gttk.tools.compare_compression import generate_report_for_datasets
 from gttk.utils.band_units import check_written_units, describe_units, get_units, read_units, resolve_units, set_units
 from gttk.utils.exceptions import ProcessingStepFailedError
 from gttk.utils.gdal_env import gdal_env
-from gttk.utils.geotiff_processor import read_geotiff
-from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT
+from gttk.utils.geotiff_processor import check_written_tiles, read_geotiff
+from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT, jpeg_layout_options
 from gttk.utils.cli_help import render_resolved_settings
 from gttk.utils.path_helpers import get_geotiff_files, prepare_output_path, copy_folder_structure
 from gttk.utils.performance_tracker import PerformanceTracker
@@ -405,11 +405,8 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
                 and args.predictor and int(args.predictor) != 1):
             final_creation_options.append(f'PREDICTOR={args.predictor}')
         elif args.algorithm == CA.JPEG.value:
-            if args.cog:
-                final_creation_options.append(f"QUALITY={args.quality}")
-            else:
-                final_creation_options.append(f"JPEG_QUALITY={args.quality}")
-                final_creation_options.append('PHOTOMETRIC=YCBCR')
+            final_creation_options.append(f"QUALITY={args.quality}" if args.cog else f"JPEG_QUALITY={args.quality}")
+            final_creation_options += jpeg_layout_options(len(units), args.cog)
         elif args.algorithm == CA.JXL.value and args.quality is not None:
             jxl_options = _get_jxl_options(args.quality)
             final_creation_options.extend(jxl_options)
@@ -528,10 +525,10 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
             final_ds = driver.CreateCopy(str(args.output_path), temp_ds, options=final_creation_options)
             if final_ds is None:
                 raise ProcessingStepFailedError("CreateCopy failed to create GeoTIFF.")
-        final_ds.FlushCache()
         # GDAL lists the tiles of a new GeoTIFF in the file when it closes it. Opened again
         # before that, it had none yet, and the overviews built from it below were all zeros.
-        final_ds = None
+        # Close() raises what went wrong with the last of them; letting go only prints it.
+        final_ds.Close()
         if not Path(args.output_path).is_file():
             raise ProcessingStepFailedError(f"The output {args.output_path} was not written.")
     
@@ -573,7 +570,7 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
                         options=overview_options_external
                     )
 
-                final_ds_for_overviews = None
+                final_ds_for_overviews.Close()
                 logger.info(f"External overviews built successfully with {args.algorithm} compression.")
             else:
                 raise ProcessingStepFailedError(
@@ -582,7 +579,8 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
             if tracker:
                 tracker.stop("external_overviews")
     
-        # --- 7. Check that the units arrived ---
+        # --- 7. Check that the tiles and the units arrived ---
+        check_written_tiles(args.output_path)
         check_written_units(read_units(args.output_path), units, args.output_path)
 
         # --- 8. Write external .aux.xml if requested ---

@@ -186,6 +186,8 @@ class GeoPackageFeature:
             ifd0 = ifd[0]
             data_type = ifd0.get('data_type')
             decimals = ifd0.get('decimals')
+            if isinstance(decimals, list):      # one per band, and the column holds one number
+                decimals = max((d for d in decimals if d is not None), default=None)
             bands = ifd0.get('bands')
 
         # Count internal overviews

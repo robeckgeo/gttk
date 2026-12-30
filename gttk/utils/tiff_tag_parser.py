@@ -580,7 +580,7 @@ class TiffTagParser:
                         if isinstance(formatted_val, bytes):
                             formatted_val = formatted_val.decode('utf-8', errors='replace')
                         formatted_items.append(f"{key}: {formatted_val}")
-                    fundamental_value = "<br>".join(formatted_items)
+                    fundamental_value = "\n".join(formatted_items)
                 else:
                     # Generic processing for all other tags
                     fundamental_value = self._sanitize_value(raw_value)
@@ -705,9 +705,10 @@ def _sanitize_string(input_str: str) -> str:
     # Collapse multiple spaces into a single space
     sanitized = re.sub(r'\s+', ' ', sanitized).strip()
 
-    # Remove leading/trailing whitespace
-    sanitized = re.sub(r'> ', '>', sanitized).strip()
-    
+    # Between the elements of an XML record a space says nothing; in any other text it does.
+    if _is_xml(sanitized):
+        sanitized = re.sub(r'> ', '>', sanitized).strip()
+
     return sanitized
 
 def _is_xml(value: str) -> bool:

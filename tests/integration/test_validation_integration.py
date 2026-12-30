@@ -22,11 +22,12 @@ Test coverage:
 - Section-level validation behavior
 """
 
+import numpy as np
 import pytest
 import shutil
 import tempfile
 from pathlib import Path
-from osgeo import gdal
+from osgeo import gdal, ogr
 
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
 from gttk.utils.metadata_extractor import MetadataExtractor
@@ -407,12 +408,30 @@ class TestMultibandValidation:
 
         assert result.passed is True
 
+    def test_a_raster_with_several_bands_gets_its_row_in_the_map(self, tmp_path):
+        """Its decimals are a list, one number per band: writing the map failed on it, and the run with it."""
+        from gttk.tools.validate_metadata import validate_metadata
+        from gttk.utils.script_arguments import ValidateArguments
+
+        path = tmp_path / 'two_bands.tif'
+        data = np.zeros((2, 32, 32), dtype=np.float32)
+        data[0], data[1] = 1.5, 2.25
+        MockGeoTIFF(width=32, height=32, bands=2, crs='EPSG:32610', pixel_data=data).save_to_file(path)
+        args = ValidateArguments(input_path=path, product='DGED5', output_dir=tmp_path / 'out', write_reports=False,
+                                 open_report=False)
+        validate_metadata(args)
+        ds = ogr.Open(str(args.gpkg_output_path))
+        rows = [(f.GetField('name'), f.GetField('bands'), f.GetField('decimals')) for layer in ds for f in layer]
+        ds = None
+        assert rows == [('two_bands.tif', 2, 2)]
+
 
 # =============================================================================
 # Failure Scenario Tests
 # =============================================================================
 
 @pytest.mark.integration
+
 class TestFailureScenarios:
     """Test validation failure scenarios."""
 

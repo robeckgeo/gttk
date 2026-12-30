@@ -15,7 +15,11 @@ This module tests the report formatter classes that orchestrate report assembly
 and formatting for different output types (Markdown, HTML).
 """
 
+import json
+
+import lxml.html
 import pytest
+from gttk.utils.markdown_formatter import code_block
 from gttk.utils.report_formatters import (
     ReportFormatter,
     MarkdownReportFormatter,
@@ -374,10 +378,8 @@ class TestSpecialCharacterHandling:
         formatter.add_section('tags', 'TIFF Tags', 'Tags', tags_data)
         
         report = formatter.format()
-        
-        # Verify report is generated without errors
-        assert "ImageDescription" in report
-        # The formatter should handle this gracefully
+
+        assert r"| 270 | ImageDescription | Test \| Value \| With \| Pipes |" in report.splitlines()
     
     def test_markdown_special_characters_in_values(self):
         """Test handling of special markdown characters."""
@@ -392,10 +394,9 @@ class TestSpecialCharacterHandling:
         formatter.add_section('tags', 'TIFF Tags', 'Tags', tags_data)
         
         report = formatter.format()
-        
-        # Verify report is generated
-        assert "ImageDescription" in report
-        assert "Make" in report
+
+        assert r"| 270 | ImageDescription | Test \*italic\* and \*\*bold\*\* |" in report.splitlines()
+        assert r"| 271 | Make | Test \[link] and \`code\` |" in report.splitlines()
     
     def test_html_escaping_in_values(self):
         """Test that HTML special characters are handled in HTML reports."""
@@ -409,10 +410,32 @@ class TestSpecialCharacterHandling:
         formatter.add_section('tags', 'TIFF Tags', 'Tags', tags_data)
         
         html = formatter.format()
-        
-        # Verify HTML is generated without breaking structure
-        assert "ImageDescription" in html
-        assert "</html>" in html  # Document is complete
+
+        assert '<td>Test &lt;tag&gt; &amp; &quot;quotes&quot;</td>' in html
+        assert html.endswith('</html>')
+
+    def test_what_slips_past_the_escaping_is_still_text_in_the_html_report(self):
+        """The second barrier: only the HTML that GTTK writes itself gets through the converter."""
+        own = ('<span style="color: #ce0000">R</span> <span class="pass">ok</span><br>x\n\n'
+               '<img src="data:image/png;base64,iVBORw0KGgo=" alt="Histogram" width="600px"/>\n\n[*see below*](#esri)')
+        foreign = ('x <script>a()</script> <img src=x onerror=a()> <b>b</b> <!-- c --> ![d](http://e.org/d.png) '
+                   '[f](http://e.org) [g](javascript:a) <http://e.org>\n\n<div onclick="a()">h</div>\n\n<iframe src="x">')
+        formatter = HtmlReportFormatter(filename='test.tif')
+        assert {e.tag for e in lxml.html.fromstring(formatter._markdown_to_html(own)).iter()} == {
+            'div', 'p', 'span', 'br', 'img', 'a', 'em'}
+        page = lxml.html.fromstring(f'<div>{formatter._markdown_to_html(foreign)}</div>')
+        assert {e.tag for e in page.iter()} == {'div', 'p'}
+        assert not [e for e in page.iter() if e.attrib]
+        assert page.xpath('string(p[1])') == 'x <script>a()</script> <img src=x onerror=a()> <b>b</b> <!-- c --> d f g http://e.org'
+
+    def test_no_character_of_a_wkt_or_json_text_is_lost(self):
+        """The highlighters left out whatever they had no color for."""
+        wkt = 'PROJCS["a ""b"" <i>",UNIT["m",1.5E-7]] {x} (y); \u00e9 & <b>'
+        text = json.dumps({'a "b" \\ <i>': [1.5e-07, True, None, '\u00e9']}, indent=2, ensure_ascii=False)
+        formatter = HtmlReportFormatter(filename='test.tif')
+        for content, language in ((wkt, 'wkt'), (text, 'json')):
+            page = lxml.html.fromstring(formatter._markdown_to_html(code_block(content, language)))
+            assert page.text_content().strip() == content
 
 
 class TestReportNavigation:

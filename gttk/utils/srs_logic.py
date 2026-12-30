@@ -374,6 +374,8 @@ def handle_srs_logic(args: OptimizeArguments, input_info: GeoTiffInfo) -> Option
 
     source_srs = input_info.srs
     if not source_srs:
+        if args.vertical_srs and args.product_type == 'dem':
+            logger.warning(f"--vertical-srs {args.vertical_srs} is not applied: the input has no CRS to combine it with.")
         return None
 
     # If not a DEM or no vertical SRS is specified, return the horizontal component of the source SRS.

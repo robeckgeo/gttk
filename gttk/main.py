@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
         compression.add_argument('-q', '--quality', type=valid_quality, metavar='75-100', dest='quality',
                                  help=f"Quality, for JPEG/JXL only. Default: "
                                       f"{ch.default_clause('quality', algorithm='JPEG')}. "
-                                      f"100 selects lossless JXL.")
+                                      f"100 selects lossless JXL, which floating-point data get by default.")
         compression.add_argument('-z', '--max-z-error', type=float, dest='max_z_error',
                                  help=f"Max Z error, for LERC only. Default: "
                                       f"{ch.default_clause('max_z_error', types=oc.LERC_PRODUCT_TYPES, algorithm='LERC')}. "

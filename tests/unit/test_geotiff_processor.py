@@ -1017,35 +1017,18 @@ class TestLERCAndQuality:
         quality = estimate_image_quality(ds, "JPEG")
         assert quality == "N/A"
     
-    def test_get_lerc_max_z_error_from_metadata(self):
-        """Extract LERC max_z_error from dataset metadata."""
-        fd, filename = tempfile.mkstemp(suffix='.tif')
-        os.close(fd)
-        
-        try:
-            # Create LERC-compressed file
-            driver = gdal.GetDriverByName('GTiff')
-            ds = driver.Create(
-                filename, 256, 256, 1, gdal.GDT_Float32,
-                options=['COMPRESS=LERC', 'MAX_Z_ERROR=0.01']
-            )
-            band = ds.GetRasterBand(1)
-            data = np.random.uniform(100, 500, (256, 256)).astype(np.float32)
-            band.WriteArray(data)
-            ds = None
-            
-            # Reopen and check
-            ds = gdal.Open(filename)
-            z_error = get_lerc_max_z_error(ds)
-            
-            # Should extract the MAX_Z_ERROR value
-            assert z_error != ''
-            if z_error:  # May not be available on all GDAL versions
-                assert float(z_error) >= 0
-            ds = None
-        finally:
-            if os.path.exists(filename):
-                os.remove(filename)
+    @pytest.mark.parametrize('codec', ['LERC', 'LERC_DEFLATE', 'LERC_ZSTD'])
+    @pytest.mark.parametrize('given, shown', [('0', '0'), ('0.00005', '0.00005'), ('5e-05', '0.00005'), ('0.01', '0.01'), ('12', '12')])
+    def test_the_tolerance_of_lerc(self, tmp_path, codec, given, shown):
+        """One of 0.00005 read as 5, and with DEFLATE or ZSTD on top there was none."""
+        path = str(tmp_path / 'lerc.tif')
+        with gdal.GetDriverByName('GTiff').Create(path, 64, 64, 1, gdal.GDT_Float32, [f'COMPRESS={codec}', f'MAX_Z_ERROR={given}']) as ds:
+            ds.WriteArray(np.random.default_rng(1).uniform(100, 500, (64, 64)).astype(np.float32))
+        with gdal.Open(path) as ds:
+            assert get_lerc_max_z_error(ds) == shown
+
+    def test_other_codecs_have_no_tolerance(self):
+        assert get_lerc_max_z_error(gdal.GetDriverByName('MEM').Create('', 8, 8)) == ''
 
 
 # ==============================================================================

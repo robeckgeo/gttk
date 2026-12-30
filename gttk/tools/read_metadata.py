@@ -17,6 +17,8 @@ reports in HTML or Markdown, covering everything from TIFF tags and geokeys to
 band statistics and COG validation.
 """
 
+import contextvars
+import html
 import logging
 from pathlib import Path
 from datetime import datetime, timezone
@@ -24,6 +26,7 @@ from osgeo import gdal
 from gttk.utils.contexts import banner_context, output_format_context, xml_type_context
 from gttk.utils.gdal_env import gdal_env
 from gttk.utils.log_helpers import setup_logger
+from gttk.utils.markdown_formatter import literal
 from gttk.utils.metadata_extractor import MetadataExtractor
 from gttk.utils.path_helpers import open_file
 from gttk.utils.report_builders import MetadataReportBuilder
@@ -103,7 +106,7 @@ def _generate_report_summary(input_path: str) -> str:
     lines = [
         "## Report Summary\n",
         f"**Report Date:** {current_date_str}  ",
-        f"**File Name:** {filepath.name}  ",
+        f"**File Name:** {literal(filepath.name)}  ",
         f"**Date Created:** {date_created_str}  ",
         f"**Date Modified:** {date_modified_str}  ",
         ""  # Blank line before FileInfo table
@@ -198,10 +201,12 @@ def read_metadata(args: ReadArguments):
     """Public entry point: applies GTTK's GDAL settings for this call only.
 
     The settings are restored afterwards, so importing this module does not
-    change GDAL's behaviour for the rest of the host process.
+    change GDAL's behaviour for the rest of the host process. The same holds for the
+    banner and the views of this report: they would show in the next report of the
+    process, a comparison in the same ArcGIS Pro session for example.
     """
     with gdal_env():
-        return _read_metadata_inner(args)
+        return contextvars.copy_context().run(lambda: _read_metadata_inner(args))
 
 
 def _read_metadata_inner(args: ReadArguments):
@@ -305,7 +310,7 @@ def _read_metadata_inner(args: ReadArguments):
         else:
             # For Markdown, render header (title + TOC), then summary, then sections
             banner = banner_context.get()
-            top_banner_md = f"<center>{banner}</center>\n\n" if banner else ""
+            top_banner_md = f"<center>{html.escape(banner)}</center>\n\n" if banner else ""
             header_md = formatter._render_header()
 
             parts = [top_banner_md, header_md, summary]

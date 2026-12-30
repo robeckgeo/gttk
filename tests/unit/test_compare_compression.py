@@ -52,6 +52,30 @@ def test_a_comparison_that_will_not_open_is_reported_and_releases_the_baseline(t
     assert 'Could not open one or both' in caplog.text
 
 
+def compare(base, comp, report_format='md'):
+    """The first table of the comparison report, as rows of cells; the whole text of an HTML report."""
+    report = cc.compare_compression(CompareArguments(input_path=base, output_path=comp, open_report=False,
+                                                     report_format=report_format))
+    text = Path(report or comp.with_name(f'comp_comp.{report_format}')).read_text(encoding='utf-8')
+    if report_format == 'html':
+        return text
+    lines = [line for line in text.splitlines() if line.startswith('|')][:4]
+    return [[cell.strip() for cell in re.split(r'(?<!\\)\|', line)[1:-1]] for line in lines]
+
+
+@pytest.mark.parametrize('swapped', [False, True])
+def test_predictor_and_tolerance_are_shown_for_the_file_that_has_them(tmp_path, swapped):
+    paths = tmp_path / 'base.tif', tmp_path / 'comp.tif'
+    settings = [['COMPRESS=LERC_ZSTD', 'MAX_Z_ERROR=0.00005'], ['COMPRESS=DEFLATE', 'PREDICTOR=3']]
+    for path, options in zip(paths, reversed(settings) if swapped else settings):
+        with gdal.GetDriverByName('GTiff').Create(str(path), 32, 32, 1, gdal.GDT_Float32, options) as ds:
+            ds.SetProjection('EPSG:32610')
+            ds.GetRasterBand(1).Fill(1.5)
+    headers, _, *rows = compare(*paths)
+    shown = [(row[headers.index('Predictor')], row[headers.index('Max Z Error')]) for row in rows]
+    assert shown == ([('3-Float', ''), ('', '0.00005')] if swapped else [('', '0.00005'), ('3-Float', '')])
+
+
 class TestTheUnitOfBothFiles:
     """The table at the top of the report has a column for it when either file states one."""
 
@@ -65,13 +89,7 @@ class TestTheUnitOfBothFiles:
             for i, unit in enumerate(units, start=1):
                 ds.GetRasterBand(i).SetUnitType(unit)
             ds = None
-        report = cc.compare_compression(CompareArguments(input_path=paths[0], output_path=paths[1], open_report=False,
-                                                         report_format=report_format))
-        text = Path(report or tmp_path / f'comp_comp.{report_format}').read_text(encoding='utf-8')
-        if report_format == 'html':
-            return text
-        lines = [line for line in text.splitlines() if line.startswith('|')][:4]
-        return [[cell.strip() for cell in re.split(r'(?<!\\)\|', line)[1:-1]] for line in lines]
+        return compare(*paths, report_format)
 
     def units_shown(self, *args):
         headers, _, *rows = self.table(*args)

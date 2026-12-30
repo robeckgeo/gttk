@@ -23,6 +23,9 @@ from gttk.utils.data_models import (
     TilingComparison,
     IfdInfoData,
     IfdInfoComparison,
+    GeoKey,
+    TiffTag,
+    TiffTagsData,
 )
 
 
@@ -334,7 +337,7 @@ class TestMarkdownRendererEdgeCases:
         output = renderer.render_comparison_tiling(data)
         
         # Should handle special characters in subheaders
-        assert "### File with | pipes & special chars" in output or "### File with" in output
+        assert r"### File with \| pipes & special chars" in output.splitlines()
     
     def test_render_tiling_large_tile_counts(self):
         """Test rendering with large tile counts (thousands)."""
@@ -356,3 +359,25 @@ class TestMarkdownRendererEdgeCases:
         # Should render large numbers correctly
         assert "10000" in output or "10,000" in output  # May have thousand separator
 
+
+@pytest.mark.unit
+@pytest.mark.renderer
+class TestCitations:
+    """A GeoTIFF citation has one line per field; an Esri PE string in it has a section of its own."""
+
+    CITATION = 'PCS Name = <b>x</b>|ESRI PE String = PROJCS["*a*",UNIT["m",1.0]]|Units = m||'
+
+    @pytest.mark.parametrize('sections, reference', [
+        (['tags', 'esri'], '[*see below*](#esri)'), (['tags'], '*present but not reported*')])
+    def test_in_the_table_of_tags(self, sections, reference):
+        renderer = MarkdownRenderer()
+        renderer.set_sections(sections)
+        tag = TiffTag(code=34737, name='GeoAsciiParamsTag', value=self.CITATION)
+        row = renderer.render_tags(TiffTagsData(tags=[tag], title='TIFF Tags')).splitlines()[-1]
+        assert row == (rf'| 34737 | GeoAsciiParamsTag | PCS Name = \<b>x\</b><br>ESRI PE String = {reference}'
+                       r'<br>Units = m |')
+
+    def test_in_the_table_of_geokeys(self):
+        key = GeoKey(id=1026, name='GTCitationGeoKey', value='', value_text='WGS 84 / UTM zone 10N|*b*|', is_citation=True)
+        row = MarkdownRenderer().render_geokeys([key]).splitlines()[-1]
+        assert row == r'| 1026 | GTCitationGeoKey | WGS 84 / UTM zone 10N<br>\*b\* |'

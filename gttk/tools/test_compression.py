@@ -21,8 +21,10 @@ Classes:
     TestResultMetrics: A dataclass for holding performance metrics.
     GeoTiffMetadata: A dataclass for storing extracted GeoTIFF metadata.
 """
+import argparse
 import csv
 import gc
+import io
 import logging
 import os
 import sys
@@ -35,11 +37,11 @@ from dataclasses import dataclass
 from importlib import resources
 from osgeo import gdal
 from pathlib import Path
-from typing import cast, Any, Dict, List, Optional, Tuple
+from typing import cast, Any, Callable, Dict, List, Optional, Tuple
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
-from gttk.main import str2bool, parse_decimals
+from gttk.main import float_nodata, parse_decimals, str2bool
 from gttk.tools.optimize_compression import optimize_compression
 import gttk.tools.optimize_compression_arc as optimize_compression_arc
 from gttk.utils.accuracy_metrics import compute_error_metrics
@@ -125,7 +127,10 @@ OUTPUT_COLUMNS = [
     COL_IMPROVEMENT_PERCENT, COL_WRITE_SPEED, COL_WRITE_RATIO, COL_READ_SPEED, COL_READ_RATIO, COL_COMMENT
 ]
 
-csv_file_MANDATORY_HEADERS = [COL_TYPE, COL_COG, COL_OVERVIEWS, COL_ALGORITHM]
+csv_file_MANDATORY_HEADERS = [COL_TYPE, COL_ALGORITHM]
+#: What a CSV of test cases can say.
+CSV_COLUMNS = [COL_TYPE, COL_ALGORITHM, COL_LEVEL, COL_PREDICTOR, COL_DECIMALS, COL_DISCARD_LSB, COL_MAX_Z_ERROR,
+               COL_QUALITY, COL_NODATA, COL_VERTICAL_SRS, COL_TILE_SIZE, COL_COG, COL_OVERVIEWS, COL_COMMENT]
 
 # Default/Error Values
 VAL_NA = ''
@@ -291,6 +296,48 @@ def _generate_temp_filename(source_name_stem: str, type_val: str, params_dict: D
 
     return temp_dir_path / f"{base_name}.tif"
 
+def _optimize_arguments(source_tif_path: Optional[Path], output_tif_path: Optional[Path], type_val: str,
+                        optimize_params: Dict[str, Any], arc_mode: bool) -> OptimizeArguments:
+    """
+    The arguments of one run, from a test case.
+
+    An empty or missing cell leaves the default of `gttk optimize` in place. Without a source
+    file only the settings are checked, which is how a case is checked when it is read.
+    """
+    def value(column: str, convert: Callable[[str], Any], default: Any = None) -> Any:
+        text = optimize_params.get(column)
+        if text in (None, ''):
+            return default
+        try:
+            return convert(text)
+        except (ValueError, argparse.ArgumentTypeError):
+            raise ValueError(f"{column} '{text}' is not valid") from None
+
+    return OptimizeArguments(
+        input_path=source_tif_path,
+        output_path=output_tif_path,
+        product_type=type_val,
+        algorithm=optimize_params.get(COL_ALGORITHM) or None,
+        vertical_srs=optimize_params.get(COL_VERTICAL_SRS) or None,
+        # The frame in the rows is a stand-in, not a statement about the input: no unit can contradict it.
+        unit='none' if type_val == 'dem' else None,
+        nodata=value(COL_NODATA, float_nodata),
+        level=value(COL_LEVEL, int),
+        predictor=value(COL_PREDICTOR, int),
+        decimals=value(COL_DECIMALS, parse_decimals),
+        discard_lsb=value(COL_DISCARD_LSB, str2bool, False),
+        max_z_error=value(COL_MAX_Z_ERROR, float),
+        quality=value(COL_QUALITY, int),
+        tile_size=value(COL_TILE_SIZE, int, 512),
+        cog=value(COL_COG, str2bool, True),
+        overviews=value(COL_OVERVIEWS, str2bool, True),
+        open_report=False,
+        geo_metadata=False,
+        write_pam_xml=False,
+        arc_mode=arc_mode
+    )
+
+
 def _call_optimize_geotiff(
     source_tif_path: Path,
     output_tif_path: Path,
@@ -299,31 +346,7 @@ def _call_optimize_geotiff(
     arc_mode: bool = False
 ) -> Tuple[float, bool, str]:
     """Calls the optimization script directly as a function."""
-    
-    # Convert optimize_params from the CSV into an OptimizeArguments object
-    args = OptimizeArguments(
-        input_path = source_tif_path,
-        output_path = output_tif_path,
-        product_type = type_val,
-        algorithm = optimize_params.get(COL_ALGORITHM),
-        vertical_srs = optimize_params.get(COL_VERTICAL_SRS, None),
-        # The frame in the rows is a stand-in, not a statement about the input: no unit can contradict it.
-        unit = 'none' if type_val == 'dem' else None,
-        nodata = optimize_params.get(COL_NODATA, None),
-        level = int(optimize_params[COL_LEVEL]) if optimize_params.get(COL_LEVEL) else None,
-        predictor = int(optimize_params[COL_PREDICTOR]) if optimize_params.get(COL_PREDICTOR) else None,
-        decimals = parse_decimals(optimize_params[COL_DECIMALS]) if optimize_params.get(COL_DECIMALS) else None,
-        discard_lsb = str2bool(optimize_params[COL_DISCARD_LSB]) if optimize_params.get(COL_DISCARD_LSB) else False,
-        max_z_error = float(optimize_params[COL_MAX_Z_ERROR]) if optimize_params.get(COL_MAX_Z_ERROR) else None ,
-        quality = int(optimize_params[COL_QUALITY]) if optimize_params.get(COL_QUALITY) else None,
-        tile_size = int(optimize_params.get(COL_TILE_SIZE, 512)),
-        cog = str2bool(optimize_params.get(COL_COG, True)),
-        overviews = str2bool(optimize_params.get(COL_OVERVIEWS, True)),
-        open_report = False,
-        geo_metadata=False,
-        write_pam_xml = False,
-        arc_mode = arc_mode
-    )
+    args = _optimize_arguments(source_tif_path, output_tif_path, type_val, optimize_params, arc_mode)
 
     logger.info(f"  Calling optimization function with args: {args}")
     
@@ -614,19 +637,59 @@ def _calculate_speed(file_size_mb: float, time_seconds: float) -> float:
 
 # --- Main Processing Logic ---
 
+def _checked_case(row: Dict[Any, Any]) -> Dict[str, str]:
+    """
+    The test case of a CSV row, without its empty cells: there the default applies.
+
+    Raises:
+        ValueError: The row names something unknown, or settings that cannot go together.
+    """
+    case = {column: text.strip() for column, text in row.items() if column and isinstance(text, str) and text.strip()}
+    if not case:
+        return case
+    for column, convert, known in ((COL_TYPE, str.lower, PT), (COL_ALGORITHM, str.upper, CA)):
+        if column not in case:
+            raise ValueError(f"the row names no {column}")
+        case[column] = convert(case[column])
+        if case[column] not in (names := [member.value for member in known]):
+            raise ValueError(f"unknown {column} '{row[column].strip()}'. Choose from: {', '.join(names)}")
+    _optimize_arguments(None, None, case[COL_TYPE], case, False)
+    return case
+
+
 def _read_test_cases_from_csv(csv_path: Path) -> List[Dict[str, str]]:
-    """Reads compression test cases from the input CSV file."""
+    """
+    Reads compression test cases from the input CSV file.
+
+    Every row is checked here, so that a mistake is reported with its line before the first run.
+    """
     test_cases: List[Dict[str, str]] = []
     try:
-        with open(csv_path, 'r', newline='', encoding='utf-8') as infile:
-            reader = csv.DictReader(infile)
-            if not reader.fieldnames:
-                raise CSVLoadError(f"Input CSV {csv_path} has no headers.")
-            if not all(header in reader.fieldnames for header in csv_file_MANDATORY_HEADERS):
-                missing = [h for h in csv_file_MANDATORY_HEADERS if h not in reader.fieldnames]
-                raise CSVLoadError(f"Input CSV {csv_path} is missing essential headers: {', '.join(missing)}")
-            for row in reader:
-                test_cases.append(row)
+        raw = Path(csv_path).read_bytes()
+        try:
+            text = raw.decode('utf-8-sig')      # Excel marks its "CSV UTF-8" with a byte order mark
+        except UnicodeDecodeError:
+            text = raw.decode('cp1252', errors='replace')   # and writes a plain "CSV" in the code page of Windows
+        # Where the comma is the decimal sign, Excel separates the cells with semicolons.
+        header = text.partition('\n')[0]
+        delimiter = ';' if ';' in header and ',' not in header else ','
+        reader = csv.DictReader(io.StringIO(text, newline=''), delimiter=delimiter, skipinitialspace=True)
+        if not reader.fieldnames:
+            raise CSVLoadError(f"Input CSV {csv_path} has no headers.")
+        reader.fieldnames = [name.strip().lower() for name in reader.fieldnames]
+        missing = [h for h in csv_file_MANDATORY_HEADERS if h not in reader.fieldnames]
+        if missing:
+            raise CSVLoadError(f"Input CSV {csv_path} is missing essential headers: {', '.join(missing)}")
+        unknown = [f"'{name}'" for name in reader.fieldnames if name and name not in CSV_COLUMNS]
+        if unknown:
+            logger.warning(f"Input CSV {csv_path}: no such setting, column ignored: {', '.join(unknown)}")
+        for row in reader:
+            try:
+                case = _checked_case(row)
+            except ValueError as e:
+                raise CSVLoadError(f"Input CSV {csv_path}, line {reader.line_num}: {e}") from None
+            if case:
+                test_cases.append(case)
         if not test_cases:
             raise CSVLoadError(f"Input CSV file {csv_path} is empty or contains no data rows.")
     except FileNotFoundError:
@@ -1203,7 +1266,8 @@ def _process_script_baseline(source_file: Path, args: TestArguments, excel_write
 
 def _run_compression_tests(source_file: Path, args: TestArguments, test_cases: List[Dict[str, str]], excel_writer: ExcelWriter, baseline_metrics: TestResultMetrics, original_size_mb: Optional[float], original_compression_pct: Optional[float]):
     """Runs all compression test cases from the CSV and writes results to Excel."""
-    logger.info(f"\nProcessing {len(test_cases)} test cases for {source_file.name} from {args.csv_path} (comparing to generated '{ALGO_NONE}' reference)...")
+    source = args.csv_path or f"the built-in cases for '{args.product_type}'"
+    logger.info(f"\nProcessing {len(test_cases)} test cases for {source_file.name} from {source} (comparing to generated '{ALGO_NONE}' reference)...")
     
     # Get the source file's data type once to use for validation in the loop
     source_metadata = _get_geotiff_metadata(source_file)
@@ -1450,6 +1514,9 @@ def _test_compression_inner(args: TestArguments):
 
         logger.info("Exiting test_compression with success code 0.")
         return 0
+    except CSVLoadError as e:
+        logger.error(f"ERROR: {e}")
+        return 1
     except Exception as e:
         logger.error(f"An unexpected error occurred in main: {e}")
         logger.error(traceback.format_exc())

@@ -1545,6 +1545,19 @@ class TestFileComparison:
         else:
             assert [dict(zip(headers, info.to_row(headers)))['Unit'] for info in (base, comp)] == columns
 
+    @pytest.mark.parametrize('swapped', [False, True], ids=['output', 'input'])
+    def test_a_column_that_only_one_file_has(self, swapped):
+        """The predictor of the output was missing beside an input that has none, as with LERC or JPEG."""
+        files = [FileInfo(name='with', data_type='Float32', is_cog='Yes', is_bigtiff='No', algorithm='DEFLATE', bands=1,
+                          transparency='None', predictor='3-Floating', size_mb='1.00'),
+                 FileInfo(name='without', data_type='Float32', is_cog='No', is_bigtiff='No', algorithm='LERC', bands=1,
+                          transparency='None', max_z_error='0.01', size_mb='1.00')]
+        base, comp = files if swapped else reversed(files)
+        headers = FileComparison(base_file=base, comp_file=comp).headers
+
+        assert headers[7:] == ['Predictor', 'Max Z Error', 'Size (MB)', 'Space Savings', 'Ratio']
+        assert files[0].to_row(headers)[7:9] == ['3-Floating', ''] and files[1].to_row(headers)[7:9] == ['', '0.01']
+
 
 @pytest.mark.unit
 @pytest.mark.models

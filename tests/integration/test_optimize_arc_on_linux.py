@@ -27,13 +27,14 @@ import numpy as np
 import pytest
 from osgeo import gdal, osr
 
+import gttk.tools.optimize_compression as in_process
 import gttk.tools.optimize_compression_arc as oc
 from gttk.utils.band_units import read_units
 from gttk.utils.config_loader import config
 from gttk.utils.script_arguments import OptimizeArguments
 from tests.fixtures.fake_osgeo4w import build_fake_osgeo4w
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
-from tests.integration import test_band_unit, test_error_rasters
+from tests.integration import test_band_unit, test_error_rasters, test_jpeg_bands, test_jxl_images
 from tests.integration.test_error_rasters import levels, predictors
 from tests.integration.test_raster_type import raster_types, write_mask
 
@@ -96,6 +97,88 @@ class TestImageThroughTheTree:
         ds = gdal.Open(str(out))
         assert ds.GetMetadataItem('LAYOUT', 'IMAGE_STRUCTURE') == 'COG'
         assert ds.GetRasterBand(1).GetMaskFlags() & gdal.GMF_PER_DATASET
+
+
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    @pytest.mark.parametrize('bands, nodata', [(1, None), (1, 0), (4, 0), (5, None), (5, 0)])
+    def test_jpeg_for_any_number_of_bands(self, configured, tmp_path, bands, nodata, cog):
+        data = test_jpeg_bands.make_image(tmp_path / 'in.tif', bands, nodata)
+        assert _optimize(tmp_path / 'in.tif', tmp_path / 'out.tif', product_type='image', vertical_srs=None, tile_size=128,
+                         cog=cog, write_pam_xml=False) == 0
+        test_jpeg_bands.check_image(tmp_path / 'out.tif', data, nodata, 'PIXEL' if bands == 4 else 'BAND')
+        assert not list(tmp_path.glob('*.ovr')), 'overviews beside the file, which have no mask'
+
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    def test_jxl_keeps_floating_point_values(self, configured, tmp_path, cog):
+        data = test_jxl_images.make_image(tmp_path / 'in.tif', 117)
+        assert _optimize(tmp_path / 'in.tif', tmp_path / 'out.tif', product_type='image', vertical_srs=None, algorithm='JXL',
+                         tile_size=128, cog=cog, write_pam_xml=False) == 0
+        test_jxl_images.check_every_value(tmp_path / 'out.tif', data)
+
+    def test_jxl_warns_of_a_16_bit_image_that_uses_11(self, configured, tmp_path, messages):
+        test_jxl_images.make_image(tmp_path / 'in.tif', 2047, gdal.GDT_UInt16)
+        assert _optimize(tmp_path / 'in.tif', tmp_path / 'out.tif', product_type='image', vertical_srs=None, algorithm='JXL',
+                         write_pam_xml=False) == 0
+        assert [text for text in messages('WARNING') if 'only 2047 of 65535' in text]
+
+
+def _summary(path: Path) -> dict:
+    """What a raster says about itself, with its values and those of its overviews."""
+    ds = gdal.Open(str(path))
+    band = ds.GetRasterBand(1)
+    return {'projection': ds.GetProjection(), 'transform': ds.GetGeoTransform(), 'nodata': repr(band.GetNoDataValue()),
+            'structure': ds.GetMetadata('IMAGE_STRUCTURE'), 'mask': band.GetMaskFlags(),
+            'values': [level.tobytes() for level in levels(path)]}
+
+
+class TestTheSameAsInProcess:
+    """What ``gttk optimize`` makes of a file, ``optimize-arc`` makes of it too."""
+
+    @pytest.mark.parametrize('product_type', ['dem', 'error', 'scientific', 'thematic', 'image'])
+    def test_a_raster_without_a_crs(self, configured, tmp_path, messages, product_type):
+        """It stopped with "Corrupt data"; GDAL's word for a CRS that is not there."""
+        MockGeoTIFF(width=128, height=128, data_type=gdal.GDT_Byte if product_type in ('thematic', 'image') else gdal.GDT_Float32,
+                    crs=None).save_to_file(tmp_path / 'in.tif')
+        settings = dict(product_type=product_type, vertical_srs='EPSG:5703' if product_type == 'dem' else None, write_pam_xml=False)
+        assert _optimize(tmp_path / 'in.tif', tmp_path / 'arc.tif', **settings) == 0
+        assert in_process.optimize_compression(OptimizeArguments(
+            input_path=tmp_path / 'in.tif', output_path=tmp_path / 'cli.tif', report=False, open_report=False, **settings)) == 0
+        assert _summary(tmp_path / 'arc.tif') == _summary(tmp_path / 'cli.tif')
+        # Each of the two runs says that it could not apply the vertical CRS.
+        assert sum('EPSG:5703' in text and 'no CRS' in text for text in messages('WARNING')) == (2 if product_type == 'dem' else 0)
+
+    @pytest.mark.parametrize('algorithm', ['LERC', 'LERC_ZSTD'])
+    @pytest.mark.parametrize('source, given', [(np.nan, None), (np.nan, np.nan), (-9999.0, np.nan), (-np.inf, None)])
+    def test_lerc_with_nan(self, configured, tmp_path, algorithm, source, given):
+        """The file said -32767 while its pixels were NaN, so an application took them for heights."""
+        data = np.random.default_rng(4).normal(500, 40, (1, 300, 300)).astype(np.float32)
+        data[0, :90, :120] = source
+        MockGeoTIFF(width=300, height=300, data_type=gdal.GDT_Float32, crs='EPSG:32610', nodata_value=source,
+                    pixel_data=data).save_to_file(tmp_path / 'in.tif')
+        settings = dict(product_type='dem', algorithm=algorithm, max_z_error=0.01, nodata=given, vertical_srs='EPSG:5703',
+                        tile_size=128, write_pam_xml=False)
+        assert _optimize(tmp_path / 'in.tif', tmp_path / 'arc.tif', **settings) == 0
+        ds = gdal.Open(str(tmp_path / 'arc.tif'))
+        band = ds.GetRasterBand(1)
+        assert np.isnan(band.GetNoDataValue())
+        assert np.array_equal(np.isnan(band.ReadAsArray()), data[0] == source if source == source else np.isnan(data[0]))
+        assert np.nanmax(np.abs(band.ReadAsArray() - np.where(np.isfinite(data[0]) & (data[0] != source), data[0], np.nan))) <= 0.0101
+        assert in_process.optimize_compression(OptimizeArguments(
+            input_path=tmp_path / 'in.tif', output_path=tmp_path / 'cli.tif', report=False, open_report=False, **settings)) == 0
+        assert _summary(tmp_path / 'arc.tif')['nodata'] == _summary(tmp_path / 'cli.tif')['nodata']
+
+    @pytest.mark.parametrize('report', [True, False])
+    def test_the_report_is_written_when_it_is_wanted(self, configured, tmp_path, report):
+        assert _optimize(_dem(tmp_path / 'dem.tif'), tmp_path / 'out.tif', report=report, write_pam_xml=False) == 0
+        assert [path.name for path in tmp_path.glob('*.html')] == (['out_comp.html'] if report else [])
+
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    def test_missing_tiles_fail_the_run(self, configured, tmp_path, cog):
+        """LERC takes no 64-bit integers, and GDAL's tools do not always say so with their exit status."""
+        MockGeoTIFF(width=128, height=128, data_type=gdal.GDT_Int64, crs='EPSG:32610').save_to_file(tmp_path / 'in.tif')
+        with pytest.raises(RuntimeError):
+            _optimize(tmp_path / 'in.tif', tmp_path / 'out.tif', product_type='scientific', vertical_srs=None, algorithm='LERC',
+                      max_z_error=0.0, cog=cog, write_pam_xml=False)
 
 
 class TestMaskThroughTheTree:

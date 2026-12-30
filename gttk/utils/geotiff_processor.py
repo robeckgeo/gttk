@@ -16,7 +16,6 @@ files using GDAL. It serves as the primary interface for extracting metadata,
 calculating metrics like compression efficiency, handling NoData values, and
 managing transparency masks.
 """
-import re
 import logging
 import numpy as np
 import shutil
@@ -27,11 +26,10 @@ from decimal import Decimal, DecimalException, getcontext
 from osgeo import gdal, osr
 from typing import Any, Optional, Dict, List, Tuple, Union
 from gttk.utils.data_models import GeoTiffInfo
+from gttk.utils.exceptions import ProcessingStepFailedError
 from gttk.utils.gdal_runner import get_projection_info_from_osgeo4w
 from gttk.utils.srs_logic import get_vertical_srs
 from gttk.utils.tiff_tag_parser import TiffTagParser
-
-LERC_PARAMS_TAG_CODE = 50674
 
 logger = logging.getLogger(__name__)
 
@@ -744,29 +742,13 @@ def get_uncompressed_size(filepath: str) -> Optional[float]:
     return total_uncompressed_size
 
 def get_lerc_max_z_error(ds: gdal.Dataset) -> str:
-    """Extracts LERC Max Z Error from TIFF tags."""
-    try:
-        if ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'LERC':
-            tiff_parser = None
-            try:
-                tiff_parser = TiffTagParser(ds.GetDescription())
-                tags_list = tiff_parser.get_tags()
-                tags = {tag.code: tag for tag in tags_list}
-                lerc_params_tag = tags.get(LERC_PARAMS_TAG_CODE)
-                if lerc_params_tag:
-                    lerc_params_str = lerc_params_tag.value
-                    if isinstance(lerc_params_str, str):
-                        match = re.search(r"MAX_Z_ERROR=(\d+\.?\d*)", lerc_params_str)
-                        if match:
-                            return f"{float(match.group(1)):.16g}"
-                        else:
-                            return "0"  # If LERC is used but no MAX_Z_ERROR found, value is 0 (lossless)
-            finally:
-                if tiff_parser:
-                    tiff_parser.close()
-    except Exception as e:
-        logger.warning(f"Could not read LERC Max Z Error from TIFF tags: {e}")
-    return ''
+    """
+    The tolerance of LERC, with or without DEFLATE or ZSTD on top: '0' where the file states
+    none, which is lossless. An empty string for any other codec.
+    """
+    if 'LERC' not in (ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') or ''):
+        return ''
+    return np.format_float_positional(float(ds.GetMetadataItem('MAX_Z_ERROR', 'IMAGE_STRUCTURE') or 0), trim='-')
 
 def estimate_image_quality(ds: gdal.Dataset, compression: str) -> str:
     """
@@ -1682,6 +1664,30 @@ def mask_nodata_value(ds: gdal.Dataset, nodata_value: float) -> gdal.Dataset:
     logger.info("NoData value unset. Transparency is now handled via mask.")
     ds.FlushCache()
     return ds
+
+def check_written_tiles(path: Union[str, Path]) -> None:
+    """
+    Fail where a tile of a finished output is missing or cut off.
+
+    GDAL does not say so: what goes wrong in one of its compression threads is printed and
+    dropped, and writing and closing the file report success. The file's own directories tell,
+    for the image, its mask and its overviews, without reading a pixel.
+
+    Raises:
+        ProcessingStepFailedError: with the number of these tiles.
+
+    Example:
+        >>> check_written_tiles('optimized.tif')
+    """
+    size = Path(path).stat().st_size
+    with tifffile.TiffFile(path) as tif:
+        tiles = [(offset, count) for page in tif.pages for offset, count in zip(page.dataoffsets, page.databytecounts)]
+    lost = sum(count == 0 or offset + count > size for offset, count in tiles)
+    if lost:
+        raise ProcessingStepFailedError(
+            f"{lost} of {len(tiles)} tiles are missing or cut off in {path}. GDAL's own message, if there is one, names "
+            f"the reason: a codec that does not take the data type, for example, or a full disk.")
+
 
 def read_geotiff(ds: gdal.Dataset) -> GeoTiffInfo:
     """

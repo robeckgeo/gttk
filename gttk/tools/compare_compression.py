@@ -22,6 +22,7 @@ from osgeo import gdal
 from pathlib import Path
 from typing import Optional, Union
 from gttk.utils.data_models import FileComparison
+from gttk.utils.markdown_formatter import literal
 from gttk.utils.metadata_extractor import MetadataExtractor
 from gttk.utils.path_helpers import open_file
 from gttk.utils.report_builders import ComparisonReportBuilder
@@ -174,8 +175,8 @@ def _generate_report_summary(base_file: str, comp_file: str, base_name: str, com
     lines = [
         "## Report Summary\n",
         f"**Report Date:** {current_date_str}  ",
-        f"**{base_name}:** {base_file}  ",
-        f"**{comp_name}:** {comp_file}  ",
+        f"**{literal(base_name)}:** {literal(base_file)}  ",
+        f"**{literal(comp_name)}:** {literal(comp_file)}  ",
         ""  # Blank line before FileComparison table
     ]
 

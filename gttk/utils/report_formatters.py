@@ -31,6 +31,7 @@ from typing import Any, List
 from urllib.parse import quote
 from gttk.utils.contexts import banner_context, xml_type_context
 from gttk.utils.data_models import ReportSection, MenuItem
+from gttk.utils.markdown_formatter import literal
 from gttk.utils.resource_manager import resource_manager
 from gttk.utils.section_registry import get_renderer, get_icon
 from gttk.utils.section_renderers import MarkdownRenderer, Renderer
@@ -40,6 +41,12 @@ from gttk.utils.colors import ColorManager
 logger = logging.getLogger(__name__)
 
 from gttk import __version__
+
+# The HTML that GTTK's own markdown contains: line breaks, colored cells, status icons and the
+# embedded histogram. Whatever else looks like HTML came from a file and is shown as text.
+OWN_HTML = re.compile(
+    r'<br>|</span>|<span (?:class="(?:pass|fail|skip)"|style="color: #[0-9a-fA-F]{3,8}")>'
+    r'|<img src="data:image/png;base64,[A-Za-z0-9+/=]*" alt="[^"<>]*" width="600px"/>')
 
 # ============================================================================
 # Report Generator Classes
@@ -223,7 +230,7 @@ class MarkdownReportFormatter(ReportFormatter):
         """
         lines = []
         if getattr(self, "include_title", False) and getattr(self, "report_title", None):
-            lines.append(f"# {self.report_title}: {self.filename}\n")
+            lines.append(f"# {literal(self.report_title)}: {literal(self.filename)}\n")
 
         if self.sections:
             lines.append("## Table of Contents\n")
@@ -233,7 +240,8 @@ class MarkdownReportFormatter(ReportFormatter):
                 anchor = re.sub(r'[^a-z0-9\-_]', '', anchor)
                 anchor = anchor.strip('-')
                 
-                lines.append(f"- [{section.title}](#{anchor})")
+                link_text = literal(section.title).replace(']', '\\]')
+                lines.append(f"- [{link_text}](#{anchor})")
         
         return "\n".join(lines)
     
@@ -251,12 +259,12 @@ class MarkdownReportFormatter(ReportFormatter):
             renderer_method_name = get_renderer(section.id)
         except KeyError:
             logger.warning(f"No renderer method found for section '{section.id}'")
-            return f"## {section.title}\n\n*Renderer not implemented*"
+            return f"## {literal(section.title)}\n\n*Renderer not implemented*"
 
         renderer_method = getattr(self.renderer, renderer_method_name, None)
         if renderer_method is None:
             logger.warning(f"Renderer method '{renderer_method_name}' not found in renderer for section '{section.id}'")
-            return f"## {section.title}\n\n*Renderer not implemented*"
+            return f"## {literal(section.title)}\n\n*Renderer not implemented*"
         
         try:
             if renderer_method:
@@ -264,7 +272,7 @@ class MarkdownReportFormatter(ReportFormatter):
             return ""
         except Exception as e:
             logger.error(f"Error rendering section '{section.id}': {e}")
-            return f"## {section.title}\n\n*Error rendering section: {e}*"
+            return f"## {literal(section.title)}\n\n*Error rendering section: {literal(e)}*"
     
     def _render_footer(self) -> str:
         """
@@ -280,7 +288,8 @@ class MarkdownReportFormatter(ReportFormatter):
         banner = banner_context.get()
         if banner:
             lines.append("")
-            lines.append(f"<center>{banner}</center>")
+            # An HTML block: markdown escapes would show in it.
+            lines.append(f"<center>{html.escape(banner)}</center>")
        
         return "\n".join(lines)
 
@@ -362,12 +371,12 @@ class HtmlReportFormatter(ReportFormatter):
             renderer_method_name = get_renderer(section.id)
         except KeyError:
             logger.warning(f"No renderer method found for section '{section.id}'")
-            return f"## {section.title}\n\n*Renderer not implemented*"
+            return f"## {literal(section.title)}\n\n*Renderer not implemented*"
 
         renderer_method = getattr(self.renderer, renderer_method_name, None)
         if renderer_method is None:
             logger.warning(f"Renderer method '{renderer_method_name}' not found in renderer for section '{section.id}'")
-            return f"## {section.title}\n\n*Renderer not implemented*"
+            return f"## {literal(section.title)}\n\n*Renderer not implemented*"
 
         # Add to menu items for HTML navigation
         # Skip summary sections (they don't get menu items, following metadata report pattern)
@@ -395,7 +404,7 @@ class HtmlReportFormatter(ReportFormatter):
             return ""
         except Exception as e:
             logger.error(f"Error rendering section '{section.id}': {e}")
-            return f"## {section.title}\n\n*Error rendering section: {e}*"
+            return f"## {literal(section.title)}\n\n*Error rendering section: {literal(e)}*"
     
     def _render_footer(self) -> str:
         """
@@ -514,14 +523,28 @@ class HtmlReportFormatter(ReportFormatter):
                 self.xml_type = xml_type_context.get()
                 self.theme = theme
 
+            def inline_html(self, html_text: str) -> str:
+                return html_text if OWN_HTML.fullmatch(html_text) else html.escape(html_text)
+
+            def block_html(self, html_text: str) -> str:
+                html_text = html_text.strip()
+                return f'{html_text}\n' if OWN_HTML.fullmatch(html_text) else f'<p>{html.escape(html_text)}</p>\n'
+
+            def image(self, text: str, url: str, title=None) -> str:
+                # GTTK embeds its images as HTML; one from a file would be loaded from outside.
+                return html.escape(text)
+
+            def link(self, text: str, url: str, title=None) -> str:
+                # GTTK's own links stay within the report.
+                return super().link(text, url, title) if url.startswith('#') else text
+
             def heading(self, text, level, **attrs) -> str:
-                clean_text = re.sub('<[^<]+?>', '', text)
+                clean_text = html.unescape(re.sub('<[^<]+?>', '', text))
                 if clean_text in self.anchor_map:
                     anchor_id = self.anchor_map[clean_text].replace('*', '')
                 else:
                     # Fallback: slugify heading text when no anchor_map match
-                    fallback = clean_text.lower().replace(' ', '-').replace('_', '-').replace('*', '')
-                    anchor_id = fallback
+                    anchor_id = re.sub(r'[^\w-]', '', clean_text.lower().replace(' ', '-').replace('_', '-'))
                     # Debug log on anchor miss for diagnosis
                     try:
                         logger.debug(f"Anchor map miss for heading '{clean_text}'. Using fallback id '{anchor_id}'")
@@ -586,6 +609,7 @@ class HtmlReportFormatter(ReportFormatter):
                     ('NUMBER',     r'-?\d+\.?\d*'),
                     ('PUNC',       r'[\[\],]'),
                     ('WHITESPACE', r'\s+'),
+                    ('OTHER',      r'.'),
                 ]
                 tok_regex = '|'.join('(?P<%s>%s)' % pair for pair in token_specification)
                 
@@ -605,19 +629,20 @@ class HtmlReportFormatter(ReportFormatter):
                     elif kind == 'PUNC':
                         result.append(f'<span class="wkt-punc">{value}</span>')
                     else:
-                        result.append(value)
+                        result.append(html.escape(value))
                 
                 return f'<pre><code>{"".join(result)}</code></pre>'
             
             def _highlight_json(self, code: str) -> str:
                 """Highlights PROJJSON syntax."""
                 token_specification = [
-                    ('MEMBER',     r'"[^"]*"(?=\s*:)'),
-                    ('STRING',     r'"[^"]*"'),
-                    ('NUMBER',     r'-?\d+\.?\d*'),
+                    ('MEMBER',     r'"(?:[^"\\]|\\.)*"(?=\s*:)'),
+                    ('STRING',     r'"(?:[^"\\]|\\.)*"'),
+                    ('NUMBER',     r'-?\d+\.?\d*(?:[eE][-+]?\d+)?'),
                     ('BOOLEAN',    r'true|false'),
                     ('PUNC',       r'[\{\}\[\]:,]'),
                     ('WHITESPACE', r'\s+'),
+                    ('OTHER',      r'.'),
                 ]
                 tok_regex = '|'.join('(?P<%s>%s)' % pair for pair in token_specification)
                 
@@ -637,7 +662,7 @@ class HtmlReportFormatter(ReportFormatter):
                     elif kind == 'PUNC':
                         result.append(f'<span class="json-punc">{value}</span>')
                     else:
-                        result.append(value)
+                        result.append(html.escape(value))
                 
                 return f'<pre><code>{"".join(result)}</code></pre>'
         
@@ -664,7 +689,7 @@ class HtmlReportFormatter(ReportFormatter):
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{title_prefix}: {self.filename}</title>
+    <title>{html.escape(f"{title_prefix}: {self.filename}")}</title>
     {self._generate_favicon()}
     {self._generate_css()}
 </head>
@@ -694,7 +719,7 @@ class HtmlReportFormatter(ReportFormatter):
         <img src="data:image/svg+xml;utf8,{icon_xml}" alt="Metadata Icon" class="header-icon"/>
         <div class="header-text">
             <p class="report-title">{title_text}</p>
-            <p class="report-subtitle">{self.filename}</p>
+            <p class="report-subtitle">{html.escape(self.filename)}</p>
         </div>
     </div>"""
     
@@ -708,9 +733,9 @@ class HtmlReportFormatter(ReportFormatter):
             icon_svg = self._get_icon_content(item.icon, 'menu')
             items_html += f"""
         <li class="menu-item">
-            <a href="#{item.anchor}" class="menu-link" title="{item.title}">
-                <img src="data:image/svg+xml;utf8,{icon_svg}" alt="{item.title} Icon" class="menu-icon"/>
-                <span class="menu-text">{item.name}</span>
+            <a href="#{item.anchor}" class="menu-link" title="{html.escape(item.title)}">
+                <img src="data:image/svg+xml;utf8,{icon_svg}" alt="{html.escape(item.title)} Icon" class="menu-icon"/>
+                <span class="menu-text">{html.escape(item.name)}</span>
             </a>
         </li>"""
         
@@ -732,8 +757,8 @@ class HtmlReportFormatter(ReportFormatter):
 
         pos_class = f"banner {position}"
         return f"""
-        <div class="{pos_class}" banner-value="{banner}">
-            {banner}
+        <div class="{pos_class}" banner-value="{html.escape(banner)}">
+            {html.escape(banner)}
         </div>"""
     
     def _get_icon_content(self, icon_name: str, icon_type: str = 'menu', theme: str = 'light') -> str:

@@ -235,6 +235,36 @@ def _settle(param, picklist):
             param.value = label
 
 
+def _just_given(param) -> bool:
+    """True for a value that the user or a script has set since the last check of the form."""
+    return bool(param.altered and not param.hasBeenValidated)
+
+
+def _read_step(parameters):
+    """
+    What this step of a form brings: which fields were given in it, and how to fill in another one.
+
+    A dialog hands over one change at a time. A script hands over the whole form, of which nothing
+    is validated yet, and the run of a dialog is taken to do the same. An empty field was emptied
+    on purpose then, because every field that a tool fills in this way opens with a value.
+
+    Nothing is remembered from one step to the next. ArcGIS uses a new tool object each time, and
+    what is kept on the class is shared by every dialog and script of the session.
+
+    Returns:
+        A list with True for each field that was given, and a function that sets a field by its
+        position unless it was given or emptied.
+    """
+    given = [_just_given(p) for p in parameters]
+    whole_form = not any(p.hasBeenValidated for p in parameters)
+
+    def fill(index, value):
+        if not given[index] and not (whole_form and parameters[index].value is None):
+            parameters[index].value = value
+
+    return given, fill
+
+
 def _get_report_path(input_path: str, suffix: str, format: str) -> str:
     """
     Determine output file path for report.
@@ -401,10 +431,6 @@ class CompareCompression:
             messages.addErrorMessage(traceback.format_exc())
 
 class OptimizeCompression:
-    _previous_product_type = None
-    _previous_algorithm = None
-    _previous_raster_type = None
-
     def __init__(self):
         """Define the tool class."""
         self.label = _("Optimize Compression")
@@ -648,6 +674,7 @@ class OptimizeCompression:
             category=OVERVIEW_CATEGORY)
         param_overview_resampling.filter.type = "ValueList"
         param_overview_resampling.filter.list = list(C.OVERVIEW_RESAMPLING_CHOICES)
+        param_overview_resampling.value = opening.overview_resampling
 
         param_overview_compress = arcpy.Parameter(
             displayName=_("Overview Compression"),
@@ -658,6 +685,7 @@ class OptimizeCompression:
             category=OVERVIEW_CATEGORY)
         param_overview_compress.filter.type = "ValueList"
         param_overview_compress.filter.list = list(C.OVERVIEW_COMPRESS_CHOICES)
+        param_overview_compress.value = opening.overview_compress
 
         param_overview_predictor = arcpy.Parameter(
             displayName=_("Overview Predictor"),
@@ -668,6 +696,7 @@ class OptimizeCompression:
             category=OVERVIEW_CATEGORY)
         param_overview_predictor.filter.type = "ValueList"
         param_overview_predictor.filter.list = PREDICTOR.labels()
+        param_overview_predictor.value = PREDICTOR.label(opening.overview_predictor)
 
         param_num_threads = arcpy.Parameter(
             displayName=_("Worker Threads"),
@@ -714,17 +743,20 @@ class OptimizeCompression:
     def updateParameters(self, parameters):
         """Modify the values and properties of parameters before internal
         validation is performed. This method is called whenever a parameter
-        has been changed."""
+        has been changed.
+
+        A new product type or codec fills in the fields that depend on it, but none that
+        was given in the same step.
+        """
+        given, fill = _read_step(parameters)                # before _settle() sets any value
 
         _settle(parameters[2], PRODUCT_TYPE)
         _settle(parameters[8], PREDICTOR)
         _settle(parameters[25], PREDICTOR)
 
-        if not parameters[2].value:
-            return
-
         selected_type_key = PRODUCT_TYPE.code(parameters[2].valueAsText)
-        algorithm = parameters[6].valueAsText
+        if not selected_type_key:
+            return                      # ArcGIS itself names the valid ones
 
         # --- Set valid algorithms based on product type ---
         if selected_type_key == PT.IMAGE.value:
@@ -753,37 +785,11 @@ class OptimizeCompression:
             ]
         parameters[6].filter.list = valid_algorithms
 
-        # --- State Change Detection using persistent class-level variables ---
-        type_changed = (OptimizeCompression._previous_product_type is not None and
-                        selected_type_key != OptimizeCompression._previous_product_type)
-        
-        algo_changed = (OptimizeCompression._previous_algorithm is not None and
-                        algorithm != OptimizeCompression._previous_algorithm)
-
-        # --- Handle State Changes ---
-        # On first run, or if the product type changed, reset everything for the new type.
-        if type_changed or OptimizeCompression._previous_product_type is None:
-            # Set default algorithm for the new type
-            if selected_type_key == PT.IMAGE.value:
-                parameters[6].value = CA.JPEG.value
-            else: 
-                parameters[6].value = CA.DEFLATE.value
-            
-            # After setting the new algorithm, get its value for the next step
-            new_algorithm = parameters[6].valueAsText
-            
-            # Reset all dependent parameters
-            self._reset_all_dependents(parameters, selected_type_key, new_algorithm)
-            
-            # Update class-level state
-            OptimizeCompression._previous_product_type = selected_type_key
-            OptimizeCompression._previous_algorithm = new_algorithm
-            OptimizeCompression._previous_raster_type = parameters[3].valueAsText
-
-        # If ONLY the algorithm changed, reset only algorithm-dependent things.
-        elif algo_changed:
-            self._reset_algorithm_dependents(parameters, algorithm)
-            OptimizeCompression._previous_algorithm = algorithm
+        if given[2]:
+            fill(6, CA.JPEG.value if selected_type_key == PT.IMAGE.value else CA.DEFLATE.value)
+            self._fill_type_fields(fill, selected_type_key, parameters[6].valueAsText)
+        if given[2] or given[6]:
+            self._fill_codec_fields(fill, selected_type_key, parameters[6].valueAsText)
 
         # --- Update UI states (enabled/disabled) every time ---
         self._update_parameter_states(parameters, selected_type_key, parameters[6].valueAsText)
@@ -802,42 +808,32 @@ class OptimizeCompression:
         return (probe_defaults(selected_type_key, algorithm=algorithm)
                 or probe_defaults(selected_type_key))
 
-    def _reset_all_dependents(self, parameters, selected_type_key, algorithm):
-        """Re-prefill every parameter that depends on product type or algorithm."""
+    def _fill_type_fields(self, fill, selected_type_key, algorithm):
+        """Fill in every field that depends on the product type."""
         defaults = self._resolved(selected_type_key, algorithm)
-        if defaults is None:
-            return
 
         # Empty for thematic data: the raster type then depends on the input (PixelIsPoint stays).
-        parameters[3].value = (None if selected_type_key == PT.THEMATIC.value
-                               else "PixelIsPoint" if defaults.raster_type == 'Point'
-                               else "PixelIsArea")
-        parameters[7].value = defaults.quality or C.DEFAULT_QUALITY
+        fill(3, None if selected_type_key == PT.THEMATIC.value
+             else "PixelIsPoint" if defaults.raster_type == 'Point' else "PixelIsArea")
+        fill(7, defaults.quality or C.DEFAULT_QUALITY)
         # The predictor box stays populated even for a codec that ignores it, so fall
         # back to the product type's own value rather than blanking the dialog.
-        parameters[8].value = PREDICTOR.label(
-            defaults.predictor or C.default_predictor_for(selected_type_key))
-        parameters[17].value = defaults.mask_nodata
-        parameters[18].value = defaults.mask_alpha
-
-        max_z_error = C.default_max_z_error_for(selected_type_key)
-        parameters[10].value = (max_z_error if selected_type_key in C.LERC_PRODUCT_TYPES
-                                else None)
+        fill(8, PREDICTOR.label(defaults.predictor or C.default_predictor_for(selected_type_key)))
+        fill(17, defaults.mask_nodata)
+        fill(18, defaults.mask_alpha)
+        fill(10, C.default_max_z_error_for(selected_type_key) if selected_type_key in C.LERC_PRODUCT_TYPES else None)
         decimals = C.default_decimals_for(selected_type_key, algorithm)
         # The box is a GPLong; NO_ROUNDING ('none') is not a number it can hold.
-        parameters[11].value = decimals if isinstance(decimals, int) else None
+        fill(11, decimals if isinstance(decimals, int) else None)
+        fill(23, defaults.overview_resampling)
+        fill(26, defaults.num_threads)
 
-        parameters[23].value = defaults.overview_resampling
-        parameters[24].value = defaults.overview_compress
-        parameters[25].value = PREDICTOR.label(defaults.overview_predictor)
-        parameters[26].value = defaults.num_threads
-
-        # Reset algorithm-specific parameters
-        self._reset_algorithm_dependents(parameters, algorithm)
-
-    def _reset_algorithm_dependents(self, parameters, algorithm):
-        """Resets parameters that depend only on the algorithm."""
-        parameters[9].value = C.default_level_for(algorithm)
+    def _fill_codec_fields(self, fill, selected_type_key, algorithm):
+        """Fill in the level, and the overviews' codec and predictor, which follow the raster's."""
+        defaults = self._resolved(selected_type_key, algorithm)
+        fill(9, C.default_level_for(algorithm))
+        fill(24, defaults.overview_compress)
+        fill(25, PREDICTOR.label(defaults.overview_predictor))
 
     def _update_parameter_states(self, parameters, selected_type_key, algorithm):
         """Update the enabled/disabled state of parameters based on current selections."""
@@ -987,11 +983,21 @@ class OptimizeCompression:
         if algorithm not in [CA.DEFLATE.value, CA.ZSTD.value]:
             level = None
 
+        # The type and codec would round, and the box was emptied: keep every digit.
+        if decimals is None and C.default_decimals_for(product_type, algorithm) is not None:
+            decimals = C.NO_ROUNDING
+
         # What the dialog filled in is no choice of the user, and the input can call for
         # another value: a raster with a palette takes no kernel that blends.
         prefilled = self._resolved(product_type, algorithm)
+        if quality == prefilled.quality:
+            quality = None
+        if decimals == prefilled.decimals:
+            decimals = None
         if predictor == prefilled.predictor:
             predictor = None
+            if overview_predictor == prefilled.overview_predictor:
+                overview_predictor = None
         if overview_resampling == prefilled.overview_resampling:
             overview_resampling = None
 
@@ -1059,8 +1065,6 @@ class OptimizeCompression:
             messages.addErrorMessage(traceback.format_exc())
 
 class TestCompression:
-    _previous_source = None
-
     def __init__(self):
         """Define the tool class."""
         self.label = _("Test Compression")
@@ -1118,15 +1122,14 @@ class TestCompression:
         param_csv_path.filter.list = ["csv"]
 
         # --- Processing Options ---
+        # Empty: a directory beside the workbook, as on the command line. ArcGIS runs no tool
+        # with a folder in its form that does not exist yet.
         param_temp_dir = arcpy.Parameter(
             displayName=_("Temporary Files Directory"),
             name="temp_dir",
             datatype="DEFolder",
             parameterType="Optional",
             direction="Input")
-        project_root = Path(__file__).parent.parent
-        default_temp_path = project_root / "temp"
-        param_temp_dir.value = str(default_temp_path)
 
         param_delete_test_files = arcpy.Parameter(
             displayName=_("Delete Temporary Test Files"),
@@ -1157,6 +1160,7 @@ class TestCompression:
 
     def updateParameters(self, parameters):
         """Modify parameter states based on input method selection."""
+        given = [_just_given(p) for p in parameters]        # before _settle() sets any value
         _settle(parameters[2], INPUT_METHOD)
         _settle(parameters[3], PRODUCT_TYPE)
         input_method = INPUT_METHOD.code(parameters[2].valueAsText)
@@ -1173,31 +1177,15 @@ class TestCompression:
             parameters[4].enabled = True
             parameters[4].parameterType = "Required"
         
-        # --- Handle Output Path Updates on Source Change ---
+        # --- The workbook follows a new source, unless both were given at once ---
         source_param = parameters[0].value
         if hasattr(source_param, 'dataSource'):
             source = source_param.dataSource
         else:
             source = parameters[0].valueAsText
-            
-        # Detect if source has changed
-        if source != TestCompression._previous_source:
-            TestCompression._previous_source = source
-            
-            # If source is now empty or invalid, clear output
-            if not source:
-                parameters[1].value = None
-            else:
-                # If source is valid, generate new output path (always overwrites old value)
-                try:
-                    input_path = Path(source)
-                    # Ensurepath structure is valid before manipulating
-                    if input_path.stem:
-                        default_output_path = input_path.with_name(f"{input_path.stem}_test.xlsx")
-                        parameters[1].value = str(default_output_path)
-                except Exception:
-                     # If path parsing fails, just clear output
-                    parameters[1].value = None
+
+        if source and Path(source).stem and (not parameters[1].value or (given[0] and not given[1])):
+            parameters[1].value = str(Path(source).with_name(f"{Path(source).stem}_test.xlsx"))
 
     def updateMessages(self, parameters):
         """Validate parameters and show warnings/errors."""
@@ -1266,23 +1254,15 @@ class TestCompression:
 
             # --- Execute Test Compression Script ---
             try:
-                log_file = None
-                if temp_dir:
-                    log_file = Path(temp_dir) / "test_compression.log"
-                else:
-                    default_temp = Path(source_geotiff).parent / "temp"
-                    default_temp.mkdir(exist_ok=True)
-                    log_file = default_temp / "test_compression.log"
-                
-                args.log_file = log_file
+                log_dir = Path(temp_dir) if temp_dir else tc.default_temp_dir(Path(source_geotiff), Path(output))
+                log_file = args.log_file = log_dir / "test_compression.log"
 
                 status_code = tc.test_compression(args)
 
                 if status_code != 0:
                     # If failed, we might want to ensure the user knows where the full log is
                     messages.addErrorMessage(_("The test_compression script failed (Exit Code {code}).").format(code=status_code))
-                    if log_file:
-                        messages.addErrorMessage(_("Full debug log available at: {path}").format(path=log_file))
+                    messages.addErrorMessage(_("Full debug log available at: {path}").format(path=log_file))
                     raise Exception(_("Compression testing failed. See messages above or log file for details."))
                 
                 messages.addMessage("\n" + _("Compression testing completed successfully."))
@@ -1301,12 +1281,6 @@ class TestCompression:
             messages.addErrorMessage(traceback.format_exc())
 
 class ReadMetadata:
-    # --- Class-level variables for state management ---
-    _previous_reader_type = None
-    _previous_sections = None
-    _previous_xml_type = None
-    _previous_tag_scope = None
-
     def __init__(self):
         """Define the tool class."""
         self.label = _("Read Metadata")
@@ -1443,6 +1417,7 @@ class ReadMetadata:
 
     def updateParameters(self, parameters):
         """Modify the values and properties of parameters before internal validation is performed."""
+        given, fill = _read_step(parameters)                # before _settle() sets any value
         _settle(parameters[8], READER_TYPE)
         _settle(parameters[9], TAG_SCOPE)
         _settle(parameters[10], XML_TYPE)
@@ -1458,68 +1433,22 @@ class ReadMetadata:
             if input_path_str:
                 input_path = Path(input_path_str)
                 output_format_display = parameters[1].valueAsText
-                suffix = parameters[2].valueAsText or ""
+                suffix = parameters[2].valueAsText or "_meta"
                 extension = ".html" if "HTML (.html)" in output_format_display else ".md"
                 default_output_path = input_path.with_name(f"{input_path.stem}{suffix}{extension}")
                 parameters[3].value = str(default_output_path)
 
-        # --- Handle Dynamic Reader Type and Sections ---
-        reader_type_param_index = 8
-        tag_scope_param_index = 9
-        xml_type_param_index = 10
-        sections_start_index = 11
-        
-        xml_type = XML_TYPE.code(parameters[xml_type_param_index].valueAsText)
-        tag_scope = TAG_SCOPE.code(parameters[tag_scope_param_index].valueAsText)
-        reader_type = READER_TYPE.code(parameters[reader_type_param_index].valueAsText)
-        current_sections = tuple(p.value for p in parameters[sections_start_index:])
-        
-        # Robustness Check: If section count changed (code update), force re-init
-        if ReadMetadata._previous_sections is not None and len(ReadMetadata._previous_sections) != len(current_sections):
-            ReadMetadata._previous_reader_type = None
-
-        # Robustness Check: If section count changed (code update), force re-init
-        if ReadMetadata._previous_sections is not None and len(ReadMetadata._previous_sections) != len(current_sections):
-            ReadMetadata._previous_reader_type = None
-
-        # Initialize state on first run or re-init
-        if ReadMetadata._previous_reader_type is None:
-            ReadMetadata._previous_reader_type = reader_type
-            ReadMetadata._previous_sections = current_sections
-            ReadMetadata._previous_xml_type = xml_type
-            ReadMetadata._previous_tag_scope = tag_scope
-
-        reader_type_changed = reader_type != ReadMetadata._previous_reader_type
-        sections_changed = current_sections != ReadMetadata._previous_sections
-        tag_scope_changed = tag_scope != ReadMetadata._previous_tag_scope
-
-        if reader_type_changed:
-            if reader_type == 'producer':
-                parameters[xml_type_param_index].value = XML_TYPE.label('text')
-                parameters[tag_scope_param_index].value = TAG_SCOPE.label('complete')
-            elif reader_type == 'analyst':
-                parameters[xml_type_param_index].value = XML_TYPE.label('table')
-                parameters[tag_scope_param_index].value = TAG_SCOPE.label('compact')
-
-            if reader_type in self.READER_TYPE_PRESETS:
-                preset_sections = self.READER_TYPE_PRESETS[reader_type]
-                for i, section_key in enumerate(ALL_SECTIONS):
-                    is_in_preset = section_key in preset_sections
-                    parameters[sections_start_index + i].value = is_in_preset
-            
-            # After applying presets, get the new state of sections
-            current_sections = tuple(p.value for p in parameters[sections_start_index:])
-            ReadMetadata._previous_sections = current_sections
-
-        elif sections_changed or tag_scope_changed:
-            parameters[reader_type_param_index].value = READER_TYPE.label('custom')
-            ReadMetadata._previous_sections = current_sections
-            ReadMetadata._previous_tag_scope = tag_scope
-
-        # Update the previous states for the next change detection
-        ReadMetadata._previous_reader_type = READER_TYPE.code(parameters[reader_type_param_index].valueAsText)
-        ReadMetadata._previous_xml_type = XML_TYPE.code(parameters[xml_type_param_index].valueAsText)
-        ReadMetadata._previous_tag_scope = TAG_SCOPE.code(parameters[tag_scope_param_index].valueAsText)
+        # --- A reader type brings its views and sections, and a choice of these makes it 'Custom' ---
+        if given[8]:
+            reader_type = READER_TYPE.code(parameters[8].valueAsText)
+            preset_sections = self.READER_TYPE_PRESETS.get(reader_type)
+            if preset_sections:
+                fill(9, TAG_SCOPE.label('complete' if reader_type == 'producer' else 'compact'))
+                fill(10, XML_TYPE.label('text' if reader_type == 'producer' else 'table'))
+                for index, section_key in enumerate(ALL_SECTIONS, start=11):
+                    fill(index, section_key in preset_sections)
+        elif given[9] or any(given[11:]):
+            parameters[8].value = READER_TYPE.label('custom')
 
     def updateMessages(self, parameters):
         """Modify the messages created by internal validation for each tool
@@ -1538,7 +1467,7 @@ class ReadMetadata:
                 input_tiff = parameters[0].valueAsText
 
             output_format_display = parameters[1].valueAsText
-            suffix = parameters[2].valueAsText
+            suffix = parameters[2].valueAsText or "_meta"
             open_report = parameters[4].value
             write_pam_xml = parameters[5].value
             page = parameters[6].value
@@ -1580,14 +1509,12 @@ class ReadMetadata:
                 write_pam_xml=write_pam_xml,
             )
             
-            # Handle mutually exclusive reader_type and sections parameters
-            if reader_type in ('producer', 'analyst'):
-                # Use preset reader type, don't pass custom sections
+            # The sections of the form count. A script can name a reader type and leave one out.
+            if set(sections) == set(self.READER_TYPE_PRESETS.get(reader_type, ())):
                 args.reader_type = reader_type
                 args.sections = None
                 messages.addMessage(_("Mode: Preset ({mode})").format(mode=READER_TYPE.label(reader_type)))
             else:
-                # Custom sections selected, don't pass reader_type
                 args.reader_type = None
                 args.sections = sections
                 messages.addMessage(_("Mode: Custom (Selected Sections: {sections})").format(sections=', '.join(sections)))
@@ -1624,10 +1551,6 @@ class ValidateMetadata:
     ArcGIS Python Toolbox tool for validating GeoTIFF files against
     product-specific requirements defined in TOML rule files.
     """
-    # --- Class-level state for dynamic updates ---
-    _previous_rules_dir = None
-    _available_products = []
-
     def __init__(self):
         """Define the tool class."""
         self.label = _("Validate Metadata")
@@ -1760,26 +1683,22 @@ class ValidateMetadata:
         """Set whether tool is licensed to run."""
         return True
 
+    @staticmethod
+    def _read_products(rules_dir):
+        """The products of a rules directory, and what kept them from being read, if anything.
+
+        Read again in every step, which takes milliseconds: each dialog opens with an empty list.
+        """
+        if not rules_dir or not Path(rules_dir).is_dir():
+            return [], None
+        try:
+            return sorted(get_available_products(Path(rules_dir))), None
+        except Exception as e:
+            return [], e
+
     def updateParameters(self, parameters):
         """Modify the values and properties of parameters before internal validation."""
-        rules_dir_param = parameters[1].valueAsText
-
-        # Only refresh products if rules directory has changed
-        if rules_dir_param != ValidateMetadata._previous_rules_dir:
-            ValidateMetadata._previous_rules_dir = rules_dir_param
-
-            if rules_dir_param and Path(rules_dir_param).exists():
-                try:
-                    products = get_available_products(Path(rules_dir_param))
-                    ValidateMetadata._available_products = sorted(products.keys())
-                    parameters[2].filter.list = ValidateMetadata._available_products
-                except Exception as e:
-                    arcpy.AddWarning(_("Could not load products: {error}").format(error=e))
-                    parameters[2].filter.list = []
-                    ValidateMetadata._available_products = []
-            else:
-                parameters[2].filter.list = []
-                ValidateMetadata._available_products = []
+        parameters[2].filter.list = self._read_products(parameters[1].valueAsText)[0]
 
         # Enable/disable name filter based on input type
         input_param = parameters[0].value
@@ -1827,6 +1746,8 @@ class ValidateMetadata:
                 parameters[1].setErrorMessage(_("Path must be a directory"))
             elif not list(rules_path.glob('*.toml')):
                 parameters[1].setErrorMessage(_("No TOML rule files found in directory"))
+            elif problem := self._read_products(rules_dir)[1]:
+                parameters[1].setWarningMessage(_("Could not load products: {error}").format(error=problem))
             else:
                 parameters[1].clearMessage()
 

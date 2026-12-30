@@ -53,7 +53,7 @@ Comparison container classes (*Comparison suffix):
 
 import json
 from osgeo import osr
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 
@@ -1560,9 +1560,11 @@ class FileComparison:
 
     @property
     def headers(self) -> List[str]:
-        """Get column headers from the base file (both files have same columns)."""
-        return self.base_file.get_headers(include_name=True)
-    
+        """The columns that either file has, in the order of :meth:`FileInfo.get_headers`."""
+        missing = {f.name: getattr(self.comp_file, f.name) for f in fields(self.base_file)
+                   if getattr(self.base_file, f.name) is None}
+        return replace(self.base_file, **missing).get_headers(include_name=True)
+
     def get_result_text(self) -> str:
         """
         Generate result summary text for the comparison.

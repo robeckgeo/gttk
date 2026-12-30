@@ -395,7 +395,7 @@ class TestToolboxParity:
 
     def test_toolbox_has_no_second_defaults_table(self):
         """The per-product-type branching the toolbox used to duplicate is gone;
-        _reset_all_dependents now asks the resolver instead."""
+        _fill_type_fields now asks the resolver instead."""
         source = self.TOOLBOX.read_text(encoding='utf-8')
         for leaked in ('DEFAULT_SCIENTIFIC_MAX_Z_ERROR', 'DEFAULT_DEM_MAX_Z_ERROR',
                        'DEFAULT_ERROR_MAX_Z_ERROR', 'DEFAULT_DEM_DECIMALS',

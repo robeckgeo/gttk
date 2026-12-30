@@ -86,9 +86,11 @@ class TestLiteral:
         assert literal(float('nan')) == "float('nan')"
         assert repr(float('nan')) == 'nan'   # the reason the special case exists
 
-    def test_infinity_is_refused(self):
-        with pytest.raises(ValueError):
-            literal(float('inf'))
+    @pytest.mark.parametrize('value', [float('inf'), float('-inf')])
+    def test_so_is_an_infinity(self, value):
+        """Some rasters have one as their NoData value, and optimize-arc refused them."""
+        assert literal(value) == f"float('{value}')"
+        assert eval(literal(value)) == value
 
     def test_numpy_scalars_become_plain_numbers(self):
         """repr(np.float64(1.0)) is 'np.float64(1.0)' under NumPy 2, which the script

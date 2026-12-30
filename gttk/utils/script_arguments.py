@@ -318,6 +318,46 @@ class OptimizeArguments(BaseArguments):
             self.mask_alpha = False
 
 
+def _highest_value(path: Path) -> Optional[float]:
+    """The highest value of an image, by an overview or a sample of its blocks; None without any."""
+    ds = gdal.Open(str(path), gdal.GA_ReadOnly)
+    highest = []
+    for i in range(1, ds.RasterCount + 1 if ds else 1):
+        band = ds.GetRasterBand(i)
+        if band.GetColorInterpretation() == gdal.GCI_AlphaBand:
+            continue
+        try:
+            highest.append(band.ComputeRasterMinMax(True)[1])
+        except (RuntimeError, TypeError):                   # no valid pixel in the sample
+            continue
+    return max(highest, default=None)
+
+
+def _settle_jxl_quality(args: OptimizeArguments, data_type: Optional[str], chosen: frozenset, notes: Dict[str, str]) -> None:
+    """
+    Keep a lossy JXL away from values that it does not fit.
+
+    It judges an error on a fixed scale: 0 to 1 for floating-point values, 0 to 65535 for 16-bit
+    integers. Float32 values from 0 to 255 come back as 0 to 8, and NaN spoils the pixels around
+    it, so these images stay lossless, which returns every bit. An image that is dark on the scale
+    of 16 bits, such as one of 11, loses much more detail than its quality says. That is a warning.
+    """
+    if oc.is_float_dtype(data_type):
+        if 'quality' in chosen:
+            raise ProcessingStepFailedError(
+                f"JXL at quality {args.quality} does not keep the values of {data_type} data: it takes them for light "
+                f"between 0 and 1, and cuts off what is far above. Use --quality 100, which is lossless, or ZSTD or DEFLATE.")
+        args.quality = 100
+        notes['quality'] = f'lossless, for {data_type} data'
+    elif data_type == 'UInt16' and args.input_path:
+        highest = _highest_value(args.input_path)
+        if highest is not None and highest < oc.JXL_DARK_BELOW:
+            logger.warning(
+                f"The values of this 16-bit image reach only {highest:.0f} of 65535. JXL judges an error against the whole "
+                f"range, so quality {args.quality} loses several times the detail that it loses in an image that uses all "
+                f"of it. --quality 100 keeps every value.")
+
+
 def settle_for_input(args: OptimizeArguments, data_type: Optional[str], area_or_point: Optional[str],
                      paletted: bool) -> Dict[str, str]:
     """
@@ -337,7 +377,8 @@ def settle_for_input(args: OptimizeArguments, data_type: Optional[str], area_or_
         Where a value comes from, by field, if not from the option or the profile.
 
     Raises:
-        ProcessingStepFailedError: when a chosen kernel would blend the colors of a palette.
+        ProcessingStepFailedError: when a chosen kernel would blend the colors of a palette, or a
+            chosen quality would not keep floating-point values.
     """
     chosen = args.explicit_fields or frozenset()
     notes: Dict[str, str] = {}
@@ -357,6 +398,9 @@ def settle_for_input(args: OptimizeArguments, data_type: Optional[str], area_or_
             logger.warning(f"Overview {overview_warning[0].lower()}{overview_warning[1:]}")
         notes['overview_predictor'] = f'clamped for {data_type} data'
 
+    if args.algorithm == CA.JXL.value and args.quality != 100:
+        _settle_jxl_quality(args, data_type, chosen, notes)
+
     # A mask on the nodes of an elevation model stays on them.
     if 'raster_type' not in chosen:
         args.raster_type = oc.default_raster_type_for(args.product_type or '', area_or_point)
@@ -374,8 +418,13 @@ def settle_for_input(args: OptimizeArguments, data_type: Optional[str], area_or_
 
 
 @dataclass
-class TestArguments(OptimizeArguments):
-    """Arguments for the test_compression tool."""
+class TestArguments(BaseArguments):
+    """
+    Arguments for the test_compression tool.
+
+    The settings of the runs come from the test cases: the built-in ones of a product type, or
+    a CSV file whose rows name their own product types.
+    """
     csv_path: Optional[Path] = None
     product_type: Optional[str] = None
     temp_dir: Optional[Path] = None
@@ -399,14 +448,6 @@ class TestArguments(OptimizeArguments):
             raise ValueError("Either 'csv_path' or 'product_type' must be provided for test-compression.")
         if self.csv_path and not self.csv_path.is_file():
             raise ValueError(f"Input CSV not found: {self.csv_path}")
-
-    def _validate_optimize(self) -> None:
-        """
-        Override parent validation. TestArguments acts as a runner config;
-        specific compression parameters (like vertical_srs) are supplied
-        per-test-case via CSV, not at the runner level.
-        """
-        pass
 
 @dataclass
 class ReadArguments(BaseArguments):

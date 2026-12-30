@@ -27,7 +27,9 @@ import re
 from abc import ABC, abstractmethod
 from typing import List, Optional
 from gttk.utils.colors import ColorManager
-from gttk.utils.markdown_formatter import format_value, format_citation, xml_to_markdown
+from gttk.utils.markdown_formatter import (
+    Markup, citation_fields, code_block, colored, format_citation, format_value, literal, table_row, xml_to_markdown
+)
 from gttk.utils.xml_formatter import pretty_print_xml
 from gttk.utils.data_models import (
     GeoKey, GeoReference, GeoExtents, GeoTransform,
@@ -470,7 +472,8 @@ class MarkdownRenderer(Renderer):
     Renders report sections as Markdown.
     
     Produces clean, readable markdown suitable for display in terminals,
-    conversion to HTML, or saving as .md files.
+    conversion to HTML, or saving as .md files. Whatever comes from a file is text: it goes
+    through `table_row`, `literal` or `code_block`, and only GTTK's own markup is `Markup`.
     """
 
     def __init__(self):
@@ -479,37 +482,32 @@ class MarkdownRenderer(Renderer):
         """
         super().__init__()
 
+    def _citation(self, text: str) -> Markup:
+        """
+        A GeoTIFF citation, one line per field.
+
+        An Esri PE string in it is long and has a section of its own, so a reference stands
+        in its place.
+        """
+        reference = '[*see below*](#esri)' if self.has_section('esri') else '*present but not reported*'
+        lines = []
+        for field in citation_fields(text):
+            match = re.match(r'.*?ESRI PE String\s*=\s*', field, re.IGNORECASE | re.DOTALL)
+            lines.append(literal(match[0]) + reference if match else literal(field))
+        return Markup('<br>'.join(lines))
+
     def render_tags(self, data: TiffTagsData, title: Optional[str] = None) -> str:
         """Render TIFF tags as a markdown table with dynamic title and footer."""
         section_title = title or data.title
         
-        lines = [f"## {section_title}", ""]
+        lines = [f"## {literal(section_title)}", ""]
         lines.append("| Number | Name | Value |")
         lines.append("|---|---|---|")
         
         for tag in data.tags:
             # Format value based on type
-            value_str = ""
             if tag.code == GEO_ASCII_PARAMS_TAG:
-                # Handle Esri PE String specially to avoid massive text blocks
-                value_str = tag.value
-                if 'esri pe string' in value_str.lower():
-                    # Case-insensitive replacement (ESRI, Esri)
-                    pattern = re.compile(r'(ESRI PE String\s*=\s*)(.*?)(\||$)', re.IGNORECASE | re.DOTALL)
-                    
-                    def replacement(match):
-                        prefix = match.group(1)
-                        # Check if the 'esri' section is actually requested in the report
-                        if self.has_section('esri'):
-                            content = "[*see below*](#esri)"
-                        else:
-                            content = "*present but not reported*"
-                        suffix = match.group(3)
-                        return f"{prefix}{content}{suffix}"
-                    
-                    value_str = pattern.sub(replacement, value_str)
-                
-                value_str = format_citation(value_str)
+                value = self._citation(tag.value)
             elif tag.code in XML_TAGS:
                 section_map = {
                     XMP_TAG: "xmp-metadata",
@@ -518,17 +516,16 @@ class MarkdownRenderer(Renderer):
                 }
                 section_id = section_map.get(tag.code)
                 if section_id:
-                    value_str = f"[*see below*](#{section_id})" if self.has_section(section_id) else "*present but not reported*"
+                    value = Markup(f"[*see below*](#{section_id})" if self.has_section(section_id) else "*present but not reported*")
                 else:
                     # Fallback for safety, though every tag in XML_TAGS should be in section_map
-                    value_str = format_value(tag.value)
+                    value = format_value(tag.value)
             elif tag.interpretation:
-                value_str = f"{tag.value}: {tag.interpretation}"
+                value = f"{tag.value}: {tag.interpretation}"
             else:
-                value_str = format_value(tag.value)
+                value = format_value(tag.value)
 
-            
-            lines.append(f"| {tag.code} | {tag.name} | {value_str} |")
+            lines.append(table_row([tag.code, tag.name, value]))
         
         if data.has_footer() and data.footer:
             lines.append("")
@@ -538,7 +535,7 @@ class MarkdownRenderer(Renderer):
     
     def render_geokeys(self, geokeys: List[GeoKey], title: str = "GeoKey Directory") -> str:
         """Render GeoKeys as a markdown table."""
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         lines.append("| Number | Name | Value |")
         lines.append("|---|---|---|")
         
@@ -546,14 +543,13 @@ class MarkdownRenderer(Renderer):
             value_text = key.value_text
             # Format value_text for citations and interpreted values
             if key.is_citation:
-                # Citations may need special formatting
-                value_text = format_value(value_text)
+                value_text = format_citation(value_text)
             elif isinstance(value_text, str) and '(' in value_text and value_text.endswith(')'):
                 # Convert "value (interpretation)" to "value: interpretation"
                 parts = value_text.split('(', 1)
                 value_text = f"{parts[0].strip()}: {parts[1].strip(')')}"
             
-            lines.append(f"| {key.id} | {key.name} | {value_text} |")
+            lines.append(table_row([key.id, key.name, value_text]))
         
         return "\n".join(lines)
     
@@ -565,59 +561,59 @@ class MarkdownRenderer(Renderer):
         names and codes (e.g., "WGS 84 (EPSG:4326)") instead of receiving
         pre-formatted strings from geokey_parser.
         """
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         lines.append("| Attribute | Value |")
         lines.append("|---|---|")
         
         # Add standard fields with formatting
         if georef.raster_type:
-            lines.append(f"| Raster Type | {georef.raster_type} |")
+            lines.append(table_row(["Raster Type", georef.raster_type]))
         
         # Use formatting methods that combine name + code
         formatted_geo_cs = georef.get_formatted_geographic_cs()
         if formatted_geo_cs:
-            lines.append(f"| Geographic CS | {formatted_geo_cs} |")
+            lines.append(table_row(["Geographic CS", formatted_geo_cs]))
         
         formatted_proj_cs = georef.get_formatted_projected_cs()
         if formatted_proj_cs:
-            lines.append(f"| Projected CS | {formatted_proj_cs} |")
+            lines.append(table_row(["Projected CS", formatted_proj_cs]))
         
         if georef.compound_cs:
-            lines.append(f"| Compound CS | {georef.compound_cs} |")
+            lines.append(table_row(["Compound CS", georef.compound_cs]))
         
         formatted_datum = georef.get_formatted_datum()
         if formatted_datum:
-            lines.append(f"| Datum | {formatted_datum} |")
+            lines.append(table_row(["Datum", formatted_datum]))
         
         if georef.ellipsoid:
-            lines.append(f"| Ellipsoid | {georef.ellipsoid} |")
+            lines.append(table_row(["Ellipsoid", georef.ellipsoid]))
         
         if georef.linear_unit:
-            lines.append(f"| Linear Unit | {georef.linear_unit} |")
+            lines.append(table_row(["Linear Unit", georef.linear_unit]))
         
         if georef.angular_unit:
-            lines.append(f"| Angular Unit | {georef.angular_unit} |")
+            lines.append(table_row(["Angular Unit", georef.angular_unit]))
         
         formatted_vert_cs = georef.get_formatted_vertical_cs()
         if formatted_vert_cs:
-            lines.append(f"| Vertical CS | {formatted_vert_cs} |")
+            lines.append(table_row(["Vertical CS", formatted_vert_cs]))
         
         formatted_vert_datum = georef.get_formatted_vertical_datum()
         if formatted_vert_datum:
-            lines.append(f"| Vertical Datum | {formatted_vert_datum} |")
+            lines.append(table_row(["Vertical Datum", formatted_vert_datum]))
         
         if georef.vertical_unit:
-            lines.append(f"| Vertical Unit | {georef.vertical_unit} |")
+            lines.append(table_row(["Vertical Unit", georef.vertical_unit]))
         
         # Add additional parameters
         for key, value in georef.additional_params.items():
-            lines.append(f"| {key} | {value} |")
+            lines.append(table_row([key, value]))
         
         return "\n".join(lines)
     
     def render_bbox(self, bbox: BoundingBox, title: str = "Bounding Box") -> str:
         """Render bounding box as a table."""
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         lines.append("| Edge | Value | Unit |")
         lines.append("|---|---|---|")
 
@@ -627,15 +623,15 @@ class MarkdownRenderer(Renderer):
         south = f"{bbox.south:,.8f}" if "deg" in unit.lower() else f"{bbox.south:,.4f}"
         north = f"{bbox.north:,.8f}" if "deg" in unit.lower() else f"{bbox.north:,.4f}"
         
-        lines.append(f"| West | {west} | {unit} |")
-        lines.append(f"| East | {east} | {unit} |")
-        lines.append(f"| South | {south} | {unit} |")
-        lines.append(f"| North | {north} | {unit} |")
+        lines.append(table_row(["West", west, unit]))
+        lines.append(table_row(["East", east, unit]))
+        lines.append(table_row(["South", south, unit]))
+        lines.append(table_row(["North", north, unit]))
         
         if bbox.is_3d():
             vert_unit = bbox.vertical_unit or ""
-            lines.append(f"| Bottom | {bbox.bottom:,.7g} | {vert_unit} |")
-            lines.append(f"| Top | {bbox.top:,.7g} | {vert_unit} |")
+            lines.append(table_row(["Bottom", f"{bbox.bottom:,.7g}", vert_unit]))
+            lines.append(table_row(["Top", f"{bbox.top:,.7g}", vert_unit]))
         
         return "\n".join(lines)
     
@@ -664,7 +660,7 @@ class MarkdownRenderer(Renderer):
             
             return f"{int(degrees)}° {int(minutes)}' {seconds:.2f}\" {hemisphere}"
         
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         lines.append("| Corner | Longitude | Latitude |")
         lines.append("|---|---|---|")
         
@@ -679,13 +675,13 @@ class MarkdownRenderer(Renderer):
         for name, (lon, lat) in corners:
             lon_dms = dms_from_decimal(lon, 'lon')
             lat_dms = dms_from_decimal(lat, 'lat')
-            lines.append(f"| {name} | {lon_dms} | {lat_dms} |")
+            lines.append(table_row([name, lon_dms, lat_dms]))
         
         return "\n".join(lines)
     
     def render_geotransform(self, gt: GeoTransform, title: str = "GeoTransform") -> str:
         """Render geotransform with explanation."""
-        lines = [f"## {title}\\*", ""]
+        lines = [f"## {literal(title)}\\*", ""]
         lines.append("| Index | Coefficient | Value |")
         lines.append("|---|---|---|")
         
@@ -699,7 +695,7 @@ class MarkdownRenderer(Renderer):
         ]
         
         for idx, name, value in coeffs:
-            lines.append(f"| {idx} | {name} | {value} |")
+            lines.append(table_row([idx, name, value]))
         
         # Add explanation
         lines.append("")
@@ -720,7 +716,7 @@ class MarkdownRenderer(Renderer):
     
     def render_tiling_table(self, tiles: List[TileInfo], title: str = "Tiling and Overviews") -> str:
         """Render tiling information as a table."""
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         if not tiles:
             lines.append("This file is not tiled.")
@@ -730,17 +726,17 @@ class MarkdownRenderer(Renderer):
         lines.append("|---|---|---|---|---|---|")
         
         for tile in tiles:
-            lines.append(f"| {tile.level} | {tile.tile_count} | {tile.block_size} | "
-                        f"{tile.tile_dimensions} | {tile.total_pixels} | {tile.resolution} |")
+            lines.append(table_row([tile.level, tile.tile_count, tile.block_size,
+                                    tile.tile_dimensions, tile.total_pixels, tile.resolution]))
         
         return "\n".join(lines)
     
     def render_ifd(self, ifds: List[IfdInfo], title: str = "Image File Directory (IFD) List") -> str:
         """Render IFD information as a table."""
         if not ifds:
-            return f"## {title}\n\nNo IFD information available."
+            return f"## {literal(title)}\n\nNo IFD information available."
         
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         # Determine which columns to include based on data
         has_decimals = any(ifd.decimals for ifd in ifds)
@@ -762,7 +758,7 @@ class MarkdownRenderer(Renderer):
         headers.append("Space Savings")
         headers.append("Ratio")
         
-        lines.append(f"| {' | '.join(headers)} |")
+        lines.append(table_row(headers))
         lines.append(f"| {' | '.join(['---'] * len(headers))} |")
         
         # Build rows
@@ -788,7 +784,7 @@ class MarkdownRenderer(Renderer):
             row.append(ifd.space_saving or "")
             row.append(ifd.ratio or "")
             
-            lines.append(f"| {' | '.join(row)} |")
+            lines.append(table_row(row))
         
         return "\n".join(lines)
     
@@ -815,12 +811,10 @@ class MarkdownRenderer(Renderer):
 
         
         if not data.has_content():
-            return f"## {section_title}\n\nNo data available."
+            return f"## {literal(section_title)}\n\nNo data available."
         
-        lines = [f"## {section_title}", ""]
-        lines.append("```wkt")
-        lines.append(data.wkt_string)
-        lines.append("```")
+        lines = [f"## {literal(section_title)}", ""]
+        lines.append(code_block(data.wkt_string, 'wkt'))
         
         return "\n".join(lines)
     
@@ -838,26 +832,19 @@ class MarkdownRenderer(Renderer):
         section_title = title or "PROJJSON String"
         
         if not data.has_content():
-            return f"## {section_title}\n\nNo data available."
+            return f"## {literal(section_title)}\n\nNo data available."
         
-        lines = [f"## {section_title}", ""]
+        lines = [f"## {literal(section_title)}", ""]
         
         # Pretty print JSON if it's valid
         if data.is_valid_json():
             try:
-                formatted_json = json.dumps(json.loads(data.json_string), indent=2)
-                lines.append("```json")
-                lines.append(formatted_json)
-                lines.append("```")
+                lines.append(code_block(json.dumps(json.loads(data.json_string), indent=2), 'json'))
             except json.JSONDecodeError:
                 # Fallback to raw string if pretty print fails
-                lines.append("```json")
-                lines.append(data.json_string)
-                lines.append("```")
+                lines.append(code_block(data.json_string, 'json'))
         else:
-            lines.append("```json")
-            lines.append(data.json_string)
-            lines.append("```")
+            lines.append(code_block(data.json_string, 'json'))
         
         return "\n".join(lines)
 
@@ -893,11 +880,11 @@ class MarkdownRenderer(Renderer):
             lines.append(failure_label)
             if errors:
                 lines.append("- **Errors:**")
-                lines.extend([f"   - {error}" for error in errors])
+                lines.extend([f"   - {literal(error)}" for error in errors])
         
         if warnings:
             lines.append("- **Warnings:**")
-            lines.extend([f"   - {warning}" for warning in warnings])
+            lines.extend([f"   - {literal(warning)}" for warning in warnings])
             
         return lines
 
@@ -912,7 +899,7 @@ class MarkdownRenderer(Renderer):
         Returns:
             Formatted markdown string
         """
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         status_lines = self._render_cog_status(
             is_valid=cog.is_valid(),
@@ -939,9 +926,9 @@ class MarkdownRenderer(Renderer):
         section_title = title or data.title or default_title
         
         if not data.has_content():
-            return f"## {section_title}\n\nNo data available."
+            return f"## {literal(section_title)}\n\nNo data available."
         
-        lines = [f"## {section_title}", ""]
+        lines = [f"## {literal(section_title)}", ""]
         
         from gttk.utils.contexts import xml_type_context
         xml_type = xml_type_context.get()
@@ -957,9 +944,7 @@ class MarkdownRenderer(Renderer):
             # For HTML, embed as a code block and let mistune handle it
             # Prettify here so that raw Markdown output is also readable
             pretty_content = pretty_print_xml(data.content)
-            lines.append("```xml")
-            lines.append(pretty_content)
-            lines.append("```")
+            lines.append(code_block(pretty_content, 'xml'))
         
         # Append footer if present
         if data.has_footer() and data.footer:
@@ -1008,9 +993,9 @@ class MarkdownRenderer(Renderer):
         headers = data.get_headers(include_name=include_name)
         row = data.to_row(headers)
 
-        lines.append(f"| {' | '.join(headers)} |")
+        lines.append(table_row(headers))
         lines.append(f"| {' | '.join(['---'] * len(headers))} |")
-        lines.append(f"| {' | '.join([str(v) for v in row])} |")
+        lines.append(table_row(row))
 
         return "\n".join(lines)
 
@@ -1036,15 +1021,10 @@ class MarkdownRenderer(Renderer):
         base_row = data.base_file.to_row(headers)
         comp_row = data.comp_file.to_row(headers)
 
-        def cell(value) -> str:
-            # A unit is free text from the file: a pipe would open another cell, and the
-            # HTML report passes markup on.
-            return html.escape(str(value), quote=False).replace('|', r'\|')
-
-        lines.append(f"| {' | '.join(headers)} |")
+        lines.append(table_row(headers))
         lines.append(f"| {' | '.join(['---'] * len(headers))} |")
-        lines.append(f"| {' | '.join([cell(v) for v in base_row])} |")
-        lines.append(f"| {' | '.join([cell(v) for v in comp_row])} |")
+        lines.append(table_row(base_row))
+        lines.append(table_row(comp_row))
         lines.append("")
 
         # Add result summary
@@ -1092,7 +1072,7 @@ class MarkdownRenderer(Renderer):
             Markdown formatted statistics table
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         if not data.headers or not data.data:
             lines.append("*No statistics available*")
@@ -1102,38 +1082,16 @@ class MarkdownRenderer(Renderer):
         # Note: StatisticsData loses the direct connection to band objects,
         # so infer from headers (headers[0] is 'Statistic', rest are band names)
         band_names = data.headers[1:]
-        color_map = {}
-        index_map = {} # Maps header index to color
-        
+        index_map = {} # Maps header index to color (shifted by 1 because of 'Statistic' col)
         if self.enable_html_styling:
             color_manager = ColorManager(band_names)
-            # Map by name and by column index (shifted by 1 because of 'Statistic' col)
-            for i, name in enumerate(band_names):
-                color = color_manager.get_color(i, name)
-                color_map[name] = color
-                index_map[i+1] = color
+            index_map = {i + 1: color_manager.get_color(i, name) for i, name in enumerate(band_names)}
 
-        # Build headers
-        processed_headers = []
-        for i, h in enumerate(data.headers):
-            if self.enable_html_styling and i in index_map:
-                color = index_map[i]
-                processed_headers.append(f'<span style="color: {color}">{h}</span>')
-            else:
-                processed_headers.append(h)
+        lines.append(table_row(colored(h, index_map.get(i)) for i, h in enumerate(data.headers)))
+        lines.append(f"| {' | '.join(['---'] * len(data.headers))} |")
 
-        lines.append(f"| {' | '.join(processed_headers)} |")
-        lines.append(f"| {' | '.join(['---'] * len(processed_headers))} |")
-        
         for row in data.data:
-            row_values = []
-            for i, h in enumerate(data.headers):
-                val = str(row.get(h, ''))
-                if self.enable_html_styling and i in index_map and val:
-                    color = index_map[i]
-                    val = f'<span style="color: {color}">{val}</span>'
-                row_values.append(val)
-            lines.append(f"| {' | '.join(row_values)} |")
+            lines.append(table_row(colored(str(row.get(h, '')), index_map.get(i)) for i, h in enumerate(data.headers)))
         
         if data.footnote:
             lines.append("")
@@ -1153,14 +1111,14 @@ class MarkdownRenderer(Renderer):
             Markdown formatted histogram with embedded image
         """
         title = title or data.title or "Histogram"
-        lines = [f"## {title}"]
+        lines = [f"## {literal(title)}"]
         
         if not data.base64_image:
             lines.append("*No histogram available*")
             return "\n".join(lines)
         
         # Embed the image using markdown image syntax with data URI
-        lines.append(f'<img src="data:image/png;base64,{data.base64_image}" alt="{data.title} Histogram" width="600px"/>')
+        lines.append(f'<img src="data:image/png;base64,{data.base64_image}" alt="{html.escape(f"{data.title} Histogram")}" width="600px"/>')
         return "\n".join(lines)
     
     
@@ -1176,11 +1134,11 @@ class MarkdownRenderer(Renderer):
             Markdown formatted grouped IFD comparison
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         for file_label, ifd_data in data.files:
             # Add subheader for each file
-            lines.append(f"### {file_label}")
+            lines.append(f"### {literal(file_label)}")
             lines.append("")
             
             if not ifd_data.headers or not ifd_data.rows:
@@ -1189,11 +1147,10 @@ class MarkdownRenderer(Renderer):
                 continue
             
             # Build table for this file
-            lines.append(f"| {' | '.join(ifd_data.headers)} |")
+            lines.append(table_row(ifd_data.headers))
             lines.append(f"| {' | '.join(['---'] * len(ifd_data.headers))} |")
             for row in ifd_data.rows:
-                row_values = [str(row.get(h, '')) for h in ifd_data.headers]
-                lines.append(f"| {' | '.join(row_values)} |")
+                lines.append(table_row(str(row.get(h, '')) for h in ifd_data.headers))
             lines.append("")
         
         return "\n".join(lines)
@@ -1210,17 +1167,17 @@ class MarkdownRenderer(Renderer):
             Markdown formatted grouped tiling comparison
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         for file_label, tiles_or_message in data.files:
             # Add subheader for each file
-            lines.append(f"### {file_label}")
+            lines.append(f"### {literal(file_label)}")
             lines.append("")
             
             # Handle both List[TileInfo] and str types
             if isinstance(tiles_or_message, str):
                 # String message (e.g., "This file is not tiled.")
-                lines.append(tiles_or_message)
+                lines.append(literal(tiles_or_message))
                 lines.append("")
             elif not tiles_or_message:
                 # Empty list
@@ -1232,8 +1189,8 @@ class MarkdownRenderer(Renderer):
                 lines.append("|---|---|---|---|---|---|")
                 
                 for tile in tiles_or_message:
-                    lines.append(f"| {tile.level} | {tile.tile_count} | {tile.block_size} | "
-                                f"{tile.tile_dimensions} | {tile.total_pixels} | {tile.resolution} |")
+                    lines.append(table_row([tile.level, tile.tile_count, tile.block_size,
+                                            tile.tile_dimensions, tile.total_pixels, tile.resolution]))
                 lines.append("")
         
         return "\n".join(lines)
@@ -1250,11 +1207,11 @@ class MarkdownRenderer(Renderer):
             Markdown formatted grouped statistics comparison
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         for file_label, stats_data in data.files:
             # Add subheader for each file
-            lines.append(f"### {file_label}")
+            lines.append(f"### {literal(file_label)}")
             lines.append("")
             
             if not stats_data.headers or not stats_data.data:
@@ -1264,37 +1221,17 @@ class MarkdownRenderer(Renderer):
             
             # Determine colors if enabled
             band_names = stats_data.headers[1:]
-            color_map = {}
             index_map = {} # Maps header index to color
-            
             if self.enable_html_styling:
                 color_manager = ColorManager(band_names)
-                for i, name in enumerate(band_names):
-                    color = color_manager.get_color(i, name)
-                    color_map[name] = color
-                    index_map[i+1] = color
+                index_map = {i + 1: color_manager.get_color(i, name) for i, name in enumerate(band_names)}
 
-            # Build headers
-            processed_headers = []
-            for i, h in enumerate(stats_data.headers):
-                if self.enable_html_styling and i in index_map:
-                    color = index_map[i]
-                    processed_headers.append(f'<span style="color: {color}">{h}</span>')
-                else:
-                    processed_headers.append(h)
+            headers = stats_data.headers
+            lines.append(table_row(colored(h, index_map.get(i)) for i, h in enumerate(headers)))
+            lines.append(f"| {' | '.join(['---'] * len(headers))} |")
 
-            lines.append(f"| {' | '.join(processed_headers)} |")
-            lines.append(f"| {' | '.join(['---'] * len(processed_headers))} |")
-            
             for row in stats_data.data:
-                row_values = []
-                for i, h in enumerate(stats_data.headers):
-                    val = str(row.get(h, ''))
-                    if self.enable_html_styling and i in index_map and val:
-                        color = index_map[i]
-                        val = f'<span style="color: {color}">{val}</span>'
-                    row_values.append(val)
-                lines.append(f"| {' | '.join(row_values)} |")
+                lines.append(table_row(colored(str(row.get(h, '')), index_map.get(i)) for i, h in enumerate(headers)))
             
             if stats_data.footnote:
                 lines.append("")
@@ -1315,11 +1252,11 @@ class MarkdownRenderer(Renderer):
             Markdown formatted grouped histogram comparison
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
         
         for file_label, hist_data in data.files:
             # Add subheader for each file
-            lines.append(f"### {file_label}")
+            lines.append(f"### {literal(file_label)}")
             lines.append("")
             
             if not hist_data.base64_image:
@@ -1328,7 +1265,7 @@ class MarkdownRenderer(Renderer):
                 continue
             
             # Embed the image using HTML img tag so alt and width attributes are explicit
-            lines.append(f'<img src="data:image/png;base64,{hist_data.base64_image}" alt="{hist_data.title} Histogram" width="600px"/>')
+            lines.append(f'<img src="data:image/png;base64,{hist_data.base64_image}" alt="{html.escape(f"{hist_data.title} Histogram")}" width="600px"/>')
             lines.append("")
         
         return "\n".join(lines)
@@ -1345,11 +1282,11 @@ class MarkdownRenderer(Renderer):
             Markdown formatted grouped COG validation comparison
         """
         title = title or data.title
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
 
         for file_label, cog in data.files:
             # Add subheader for each file
-            lines.append(f"### {file_label}")
+            lines.append(f"### {literal(file_label)}")
             lines.append("")
 
             status_lines = self._render_cog_status(
@@ -1381,13 +1318,13 @@ class MarkdownRenderer(Renderer):
         Returns:
             Markdown formatted validation summary
         """
-        lines = [f"## {title}", ""]
+        lines = [f"## {literal(title)}", ""]
 
         # File and product info
-        lines.append(f"**Report Date:** {data.report_date}  ")
-        lines.append(f"**Test File:** {data.input_file}  ")
-        lines.append(f"**Rules File:** {data.rules_file}  ")
-        lines.append(f"**Product:** {data.product}"  )
+        lines.append(f"**Report Date:** {literal(data.report_date)}  ")
+        lines.append(f"**Test File:** {literal(data.input_file)}  ")
+        lines.append(f"**Rules File:** {literal(data.rules_file)}  ")
+        lines.append(f"**Product:** {literal(data.product)}")
         lines.append("")
 
         # Status counts with icons
@@ -1427,7 +1364,7 @@ class MarkdownRenderer(Renderer):
             Markdown formatted validation results table
         """
         section_title = title or data.section_name
-        lines = [f"## {section_title}", ""]
+        lines = [f"## {literal(section_title)}", ""]
 
         if not data.results:
             lines.append("*No validation rules for this section.*")
@@ -1439,23 +1376,7 @@ class MarkdownRenderer(Renderer):
 
         # Table rows
         for result in data.results:
-            # Status icon and text
-            icon = result.get_icon()
-            status_text = result.status
-
-            # Format status cell
-            if self.enable_html_styling:
-                if result.passed:
-                    status_cell = f'<span class="pass">{icon} {status_text}</span>'
-                elif result.failed:
-                    status_cell = f'<span class="fail">{icon} {status_text}</span>'
-                else:
-                    status_cell = f'<span class="skip">{icon} {status_text}</span>'
-            else:
-                status_cell = f"{icon} {status_text}"
-
-            # Description from rule
-            description = result.rule.description
+            outcome = 'pass' if result.passed else 'fail' if result.failed else 'skip'
 
             # Value (formatted, with truncation for long values)
             if result.value is not None:
@@ -1470,18 +1391,11 @@ class MarkdownRenderer(Renderer):
             if len(message) > 100:
                 message = message[:97] + "..."
 
-            # Format message cell with styling
-            if self.enable_html_styling:
-                if result.passed:
-                    message_cell = f'<span class="pass">{message}</span>'
-                elif result.failed:
-                    message_cell = f'<span class="fail">{message}</span>'
-                else:
-                    message_cell = f'<span class="skip">{message}</span>'
-            else:
-                message_cell = message
+            def in_color(text: str) -> str:
+                return Markup(f'<span class="{outcome}">{literal(text)}</span>') if self.enable_html_styling else text
 
-            lines.append(f"| {status_cell} | {description} | {value_str} | {message_cell} |")
+            lines.append(table_row([in_color(f"{result.get_icon()} {result.status}"), result.rule.description,
+                                    value_str, in_color(message)]))
 
         # Section summary
         lines.append("")

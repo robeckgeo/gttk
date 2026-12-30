@@ -38,14 +38,15 @@ from typing import List, Dict, Any, Optional, Union, Tuple, TYPE_CHECKING
 from gttk.tools.compare_compression import generate_report_for_datasets
 from gttk.utils.band_units import check_written_units, describe_units, resolve_units
 from gttk.utils.exceptions import ProcessingStepFailedError
-from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT, default_raster_type_for
+from gttk.utils.optimize_constants import (CompressionAlgorithm as CA, ProductType as PT, default_raster_type_for,
+                                           jpeg_layout_options)
 from gttk.utils.cli_help import render_resolved_settings
 from gttk.utils.config_loader import config
 from gttk.utils.gdal_env import gdal_env, GDAL_OPTIONS_ARC
 from gttk.utils.gdal_runner import create_isolated_env
 from gttk.utils.gdal_scripts import python_command, write_script
 from gttk.utils.geo_metadata_writer import prepare_xml_for_gdal
-from gttk.utils.geotiff_processor import is_nodata_valid, GeoTiffInfo
+from gttk.utils.geotiff_processor import check_written_tiles, is_nodata_valid, GeoTiffInfo
 from gttk.utils.log_helpers import ArcpyLogHandler, PACKAGE_LOGGER
 from gttk.utils.path_helpers import get_geotiff_files, prepare_output_path, copy_folder_structure
 from gttk.utils.performance_tracker import PerformanceTracker
@@ -288,13 +289,6 @@ def _determine_target_nodata_and_remap_status(
     
     # Priority 1: User-specified target NoData always takes precedence
     if user_nodata is not None:
-        # Override user request if incompatible with LERC CLI
-        if args.algorithm == CA.LERC.value and isinstance(user_nodata, float) and np.isnan(user_nodata):
-            SAFE_LERC_NODATA = -32767.0
-            logger.warning("User requested NoData 'NaN', but gdal_translate CLI cannot handle NaN with LERC.")
-            logger.warning(f"Overriding user request: Substituting NaN with {SAFE_LERC_NODATA} for NoData value.")
-            user_nodata = SAFE_LERC_NODATA
-
         # Check if remapping is needed (source differs from user value)
         needs_remap = (input_info.nodata is not None and input_info.nodata != user_nodata)
         return user_nodata, needs_remap
@@ -316,12 +310,6 @@ def _determine_target_nodata_and_remap_status(
         )
         
         if 'Float' in input_info.data_type:
-            # Handle LERC + NaN issue for remapping too
-            if args.algorithm == CA.LERC.value:
-                SAFE_LERC_NODATA = -32767.0
-                logger.warning(f"Remapping invalid NoData to {SAFE_LERC_NODATA} instead of NaN for LERC stability.")
-                return SAFE_LERC_NODATA, True
-            
             # For floats, map invalid NoData to NaN
             return np.nan, True
         else:
@@ -762,8 +750,7 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
     
     # Create a GeoTiffInfo object from the gdalinfo output
     wkt = info.get('coordinateSystem', {}).get('wkt', '')
-    srs = osr.SpatialReference()
-    srs.ImportFromWkt(wkt)
+    srs = osr.SpatialReference(wkt=wkt) if wkt else None
     geo_transform = tuple(info.get('geoTransform', [0, 1, 0, 0, 0, -1]))
     
     input_info = GeoTiffInfo(
@@ -1164,8 +1151,7 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
         if args.algorithm == CA.JPEG.value:
             quality_flag = f"QUALITY={args.quality}" if args.cog else f"JPEG_QUALITY={args.quality}"
             creation_options.append(quality_flag)
-            if not args.cog:
-                creation_options.append("PHOTOMETRIC=YCBCR") # COGs use YCbCr by default, don't have PHOTOMETRIC option
+            creation_options += jpeg_layout_options(len(units), args.cog)
         if args.algorithm == CA.JXL.value and args.quality is not None:
             jxl_options = _get_jxl_options(args.quality)
             creation_options.extend(jxl_options)
@@ -1192,17 +1178,7 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
 
         # Ensure NoData value is explicitly set on the final output
         if target_nodata is not None and not should_mask:
-             if isinstance(target_nodata, float) and np.isnan(target_nodata):
-                # Handle the LERC + NaN issue by substituting a safe numeric value
-                if args.algorithm == CA.LERC.value and 'Float' in (input_info.data_type or 'Float32'):
-                    SAFE_LERC_NODATA = -32767.0
-                    logger.warning("WARNING: gdal_translate CLI cannot handle NaN NoData with LERC compression.")
-                    logger.warning(f"Substituting NaN with {SAFE_LERC_NODATA} for NoData value.")
-                    translate_options.extend(["-a_nodata", str(SAFE_LERC_NODATA)])
-                else:
-                    translate_options.extend(["-a_nodata", "nan"])
-             else:
-                translate_options.extend(["-a_nodata", str(target_nodata)])
+            translate_options.extend(["-a_nodata", str(target_nodata)])     # str(NaN) is GDAL's own "nan"
 
         if target_srs:
             translate_options.extend(["-a_srs", target_srs.ExportToWkt(['FORMAT=WKT2_2019'])])
@@ -1287,11 +1263,6 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
                 "--config", "BLOCKYSIZE", str(args.tile_size),
             ]
             
-            # If internal mask is present, force internal overviews to avoid warning/issues with external ovr + internal mask
-            if has_internal_mask:
-                 logger.info("Internal mask detected. Forcing internal overviews to avoid GDAL conflicts.")
-                 external_overview_cmd.append("-ro")
-            
             # Add predictor if applicable
             if args.algorithm in [CA.LZW.value, CA.DEFLATE.value, CA.ZSTD.value] and args.predictor:
                 external_overview_cmd.extend(["--config", "PREDICTOR_OVERVIEW", str(args.predictor)])
@@ -1317,8 +1288,9 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             logger.info(f"> {line}\n")
         logger.info("---------------------------------------\n")
 
-        # --- Execute all commands, and read back the units that arrived ---
+        # --- Execute all commands, and check the tiles and the units that arrived ---
         written = _parse_gdalinfo(run_gdal_commands(commands), args.output_path)
+        check_written_tiles(args.output_path)
         check_written_units([band.get('unit', '') for band in written.get('bands', [])], units, args.output_path)
 
         # --- Write external .aux.xml if requested ---
@@ -1358,8 +1330,11 @@ def optimize_compression(args: OptimizeArguments, tracker: Optional[PerformanceT
 
 
 def _optimize_and_report(args: OptimizeArguments, tracker: Optional[PerformanceTracker] = None):
-    """One file: the GDAL commands, then the comparison report."""
+    """One file: the GDAL commands, then the comparison report if it is wanted."""
     _orchestrate_geotiff_optimization(args, tracker)
+    if not args.report:
+        logger.info("GDAL processing complete. Report generation skipped (report=False).")
+        return
     if tracker:
         tracker.start("report_generation")
     logger.info("GDAL processing complete. Generating report...")

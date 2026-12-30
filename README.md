@@ -250,7 +250,7 @@ This powerful tool combines multiple optimization techniques into a single, stre
 | `--predictor` | `-p` | int | No | Profile | Predictor for LZW/DEFLATE/ZSTD compression (1, 2, or 3) |
 | `--max-z-error` | `-z` | float | No | Profile | Max Z error for LERC compression |
 | `--level` | `-l` | int | No | 6 (DEFLATE), 9 (ZSTD) | Compression level for DEFLATE or ZSTD |
-| `--quality` | `-q` | int | No | `90` | JPEG/JXL quality (75-100) for image products |
+| `--quality` | `-q` | int | No | `90` | JPEG/JXL quality (75-100) for image products; floating-point values in JXL are always lossless |
 | `--geo-metadata` | `-g` | bool or path | No | `False` | Embed an XML metadata record in the GEO_METADATA tag: `True` embeds the external XML file found beside the input, a path embeds that record. The record is pretty-printed without being changed |
 | `--software-stamp` | - | bool | No | `True` | Append " - optimized by GeoTIFF ToolKit v<version>" to `TIFFTAG_SOFTWARE`, or set it when the input has none. `False` leaves the input's tag as it is, for a product header the pipeline has already written |
 | `--write-pam-xml` | `-w` | bool | No | `True` | Write an Esri-compatible .aux.xml PAM statistics file |
@@ -389,6 +389,23 @@ File Size and Compression sections also include a `Delta (%)` column, which is t
 | `--verbose` | `-v` | flag | No | `False` | Enable verbose logging |
 
 *¹ Mutually exclusive: Either `--csv-params` or `--product-type` must be provided.*
+
+#### Test Cases of Your Own
+
+`--csv-params` takes a CSV file, as Excel saves it, with one test case per row:
+
+```csv
+type,algorithm,level,predictor,decimals,max_z_error,vertical_srs
+dem,DEFLATE,9,2,2,,EPSG:5703
+dem,ZSTD,15,3,none,,EPSG:5703
+dem,LERC_ZSTD,,,,0.01,EPSG:5703
+```
+
+`type` and `algorithm` are required, and a `dem` needs its `vertical_srs`. The other columns are
+`level`, `predictor`, `decimals`, `max_z_error`, `quality`, `nodata`, `tile_size`, `cog` and
+`overviews`, with the meaning of the options of `gttk optimize`, and `comment` for notes. An empty
+cell leaves the default in place. A mistake in the table is reported with its line before the first
+test runs.
 
 #### Example Usage
 
@@ -828,11 +845,11 @@ Modern datasets are increasingly large, and cloud storage costs are directly pro
 **For Multi-Band Imagery:**
 
 - **Primary Choice**: JPEG with `--quality=90` for photographic/satellite imagery
-- **Alternative**: JXL with `--quality=90` for better compression (~25% better than JPEG), 16-bit imagery and modern codec support
+- **Alternative**: JXL with `--quality=90` for better compression (~25% better than JPEG), for 8-bit imagery and for 16-bit imagery that uses the whole range. With 11 or 12 bits in a 16-bit file, and with floating-point values, use lossless JXL (`--quality=100`); see [Understanding JXL Quality Settings](#understanding-jxl-quality-settings)
 - **Considerations**:
   - Use `--mask-alpha=True` (default) to convert RGBA to RGB+mask
   - Use `--mask-nodata=True` (default) for imagery with NoData values
-  - YCbCr color space is automatically applied by GTTK for JPEG
+  - YCbCr color space is automatically applied by GTTK for JPEG images with three bands
 
 **For Elevation and Scientific Data:**
 
@@ -985,14 +1002,15 @@ Directory input never auto-opens reports, whatever `--open-report` says.
 #### Exit Status
 
 `gttk optimize` (and `python -m gttk optimize`) exits 0 only when everything asked for was
-produced. It exits 1 when the output could not be written, when a requested report or
-`.aux.xml` was not, when an overview could not be rounded, when the unit of a band did not
-arrive in the output, or when a `--geo-metadata` record could not be embedded. It also exits 1,
-and writes no output, when the unit of an elevation model contradicts its vertical frame, when
-an error raster holds negative values, or when `--overview-resampling` would blend the colors of
-a palette. A directory run finishes every file first and then exits 1 if any of them failed,
-naming them in the log; `gttk optimize-arc` does the same. Argument errors exit 2. `-g True`
-with no sidecar to find is not an error, and neither is a report that could not be opened.
+produced. It exits 1 when the output could not be written or lacks some of its tiles, when a
+requested report or `.aux.xml` was not written, when an overview could not be rounded, when the
+unit of a band did not arrive in the output, or when a `--geo-metadata` record could not be
+embedded. It also exits 1, and writes no output, when the unit of an elevation model contradicts
+its vertical frame, when an error raster holds negative values, when `--overview-resampling`
+would blend the colors of a palette, or when JXL gets a `--quality` below 100 for floating-point
+values. A directory run finishes every file first and then exits 1 if any of them failed, naming
+them in the log; `gttk optimize-arc` does the same. Argument errors exit 2. `-g True` with no
+sidecar to find is not an error, and neither is a report that could not be opened.
 
 #### Running GTTK in Parallel
 
@@ -1110,7 +1128,19 @@ distance = (100 - quality) × 0.1
 | 80-89 | Med-High | NO | 1.1 - 2.0 | High quality. Artifacts may be visible upon zooming/diffing, but image looks clear. |
 | 75 | Medium | NO | 2.5 | Web quality. Comparable to standard JPEG q75. Great compression, acceptable artifacts. |
 
-**Recommendation**: For most imagery, use `--quality=90` (the default) for visually lossless results with excellent compression.
+**Quality and Data Type:**
+
+JXL judges an error on a fixed scale, not by the range that an image uses:
+
+| Data | Scale | What GTTK does |
+| ---- | ----- | -------------- |
+| 8-bit | 0 to 255 | Takes any quality. |
+| 16-bit | 0 to 65535 | Takes any quality, and warns when the values stay below 16384. |
+| Floating-point | 0 to 1 | Always lossless. A quality below 100 fails the run. |
+
+An image of 11 bits in a 16-bit file is nearly black on that scale. In a synthetic test image, quality 90 changed the values by 6.3% of their range on average, against 1.1% for the same image over all 16 bits. Floating-point values far above 1 are cut off: 0 to 255 came back as 0 to 8. With `--quality=100` every value comes back exactly as it was, NaN included.
+
+**Recommendation**: For 8-bit imagery, and for 16-bit imagery that uses the whole range, use `--quality=90` (the default) for visually lossless results with excellent compression.
 
 ---
 

@@ -39,12 +39,39 @@ All notable changes to this project will be documented in this file.
 - **`gttk optimize-arc`** rounds after it has made the masks, and under the same conditions as
   `gttk optimize`: an uncompressed output (`-a NONE`) keeps its values. Its last step is three
   commands now, and one more reads the units back
-- **The ArcGIS dialog** hands its pre-filled predictor and overview kernel over only when they were
-  changed, and a folder run in which a file failed ends with an error, not with "Tool completed
-  successfully."
+- **The ArcGIS dialog** hands its pre-filled predictor, rounding and overview kernel over only when
+  they were changed, and a folder run in which a file failed ends with an error, not with "Tool
+  completed successfully." An empty rounding box now says no rounding for elevation and error models
+  too, as `--decimals none` does; until now it meant the default. A new codec also becomes the codec
+  of the overviews, which used to stay with the old one
+- **HTML reports load nothing from the web.** They asked Google for a font whenever one was opened.
+  Without Roboto on the machine they now appear in the system's sans-serif font
 
 ### Fixed
 
+- **A report shows the text of a file and never runs it.** Tag texts, metadata items, XML records,
+  the names of files, bands and reference systems, and the results of a validation went into the HTML
+  report as they were, so a script in an image description ran as soon as somebody opened the report.
+  All of them now appear exactly as they are written, also in Markdown reports, and the page lets
+  nothing but GTTK's own markup through. An XML record with a comment in it shows its content again
+- **An output with missing tiles fails the run.** GDAL only prints what goes wrong in one of its
+  compression threads, so `gttk optimize` ended with status 0 all the same: `-a LERC` turned 64-bit
+  integers and Float16 into a file of zeros, and a full disk could leave a COG without its end. Both
+  optimize paths now look for every tile in the finished file
+- **JPEG images may have any number of bands.** With five or more, a COG has come out empty since
+  0.8.0: all pixels 0, the file far too small, and exit status 0. JPEG is the default of `-t image`,
+  so make such a COG again from its original. A JPEG block holds at most four bands; more of them are
+  now stored one by one. `--cog False` failed unless there were exactly three
+- **JXL keeps floating-point values.** It takes them for light between 0 and 1, so at the default
+  quality a Float32 image with values from 3 to 117 came back as 3 to 8, with exit status 0, and NaN
+  spoiled the pixels around it. `-a JXL` is lossless for such images now, and a quality below 100
+  fails the run before any work is done. Make a JXL file of floating-point values again from its
+  original. A **16-bit image that stays below 16384** gets a warning: JXL judges an error against the
+  whole range, so an image of 11 bits is nearly black to it. At quality 90 the values of a test image
+  changed by 6.3% of their range on average, against 1.1% with all 16 bits in use
+- **`gttk test --csv-params`**, and the same choice in the ArcGIS dialog, failed in every run. The
+  table can come straight from Excel, an empty cell means the default, and a mistake is reported with
+  its line before the first test runs
 - **The unit of a band survives.** Every COG from `gttk optimize`, and every file from
   `gttk optimize-arc`, lost the unit of its input, because `gdal_translate -stats` drops it. The
   unit is carried on now, and a run fails if it did not arrive in the output. The values of the
@@ -77,6 +104,34 @@ All notable changes to this project will be documented in this file.
   dataset's `UNITTYPE` item goes with it
 - **A GEO_METADATA record that begins with a line break** keeps it in the COGs of `gttk optimize`
 - **`gttk optimize-arc -d none`** failed on floats, and `none` is the default for `scientific`
+- **`gttk optimize-arc` does what `gttk optimize` does** in five more cases. It failed on rasters
+  without a CRS and on those with an infinite NoData value; it wrote the report in spite of
+  `--report False`; with LERC it declared -32767 as NoData beside pixels that were NaN; and with
+  `--cog False` the overviews of a raster with a mask lay in an `.ovr` file, where they showed the
+  hidden pixels
+- **The Optimize tool in an ArcGIS script** gets the settings that the script names, and the defaults
+  of its product type for the rest. It remembered the product type of the last dialog or call, so a
+  second call with the same type got the defaults of an elevation model: 2 decimals instead of 1 for
+  an error model, for example. A compression level was lost when the codec was not the default of the
+  type. For the same reason a dialog could open without its overview settings
+- **Read Metadata in an ArcGIS script** makes the same report in every session. In the first call the
+  sections that a script had switched off were in the report all the same, and
+  `reader_type='Producer'` came with the short tag table. Later calls depended on the ones before them
+- **Validate Metadata in ArcGIS** lists the products of its rules in every dialog. The list was filled
+  only when the rules directory changed, so a second dialog of the session could open without any. A
+  script that names a wrong product gets the valid ones from ArcGIS, and a product that stands in two
+  rule files is reported at the field
+- **Test Compression in ArcGIS** did not run in a new clone (ERROR 000732): its dialog opened with a
+  folder `temp` that git ignores. The box is empty now, which means a directory beside the workbook,
+  as on the command line. A typed path of the workbook stays until another source is chosen; a second
+  dialog could reset it. A script may leave the workbook out in every call, not only in the first
+- **`--vertical-srs` for an elevation model without a CRS** cannot be applied and was dropped without
+  a word; now there is a warning
+- **The table of a comparison report** has every column that one of the two files needs. The predictor
+  of the output was missing when the input had none, as with LERC or JPEG. The tolerance is also shown
+  for LERC with DEFLATE or ZSTD, and one below 0.0001 is no longer misread (0.00005 as 5)
+- **`gttk validate`** failed on floating-point rasters with two or more bands
+- **A classification banner** of `gttk read` stayed on for later reports of the same ArcGIS session
 - **`gttk optimize-arc` on a directory** exits 1 when a file failed, after finishing the others, and
   no longer carries what it settled for one file, such as the predictor, on to the next
 

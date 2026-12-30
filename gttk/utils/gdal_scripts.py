@@ -44,25 +44,21 @@ def literal(value: Any) -> str:
     Render ``value`` as Python source that evaluates back to it.
 
     Strings go through ``repr``, so a quotation mark, a backslash, a newline or a
-    character outside the BMP cannot end the literal early. NaN becomes
-    ``float('nan')``; an infinity is refused because no literal spells it.
+    character outside the BMP cannot end the literal early. NaN and the infinities, which
+    no literal spells, become ``float('nan')`` and the like.
 
     Example:
         >>> literal('x"; import os #')
         '\\'x"; import os #\\''
-        >>> literal(float('nan')), literal(True), literal(None), literal([1, 'a'])
-        ("float('nan')", 'True', 'None', "[1, 'a']")
+        >>> literal(float('-inf')), literal(True), literal(None), literal([1, 'a'])
+        ("float('-inf')", 'True', 'None', "[1, 'a']")
     """
     if isinstance(value, np.generic):
         value = value.item()        # repr(np.float64(1.0)) is 'np.float64(1.0)', not a literal
     if value is None or isinstance(value, (bool, int, str)):
         return repr(value)
     if isinstance(value, float):
-        if math.isnan(value):
-            return "float('nan')"
-        if math.isinf(value):
-            raise ValueError("an infinite value has no Python literal")
-        return repr(value)
+        return repr(value) if math.isfinite(value) else f"float('{value}')"
     if isinstance(value, (list, tuple)):
         return '[' + ', '.join(literal(item) for item in value) + ']'
     if isinstance(value, Path):

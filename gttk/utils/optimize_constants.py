@@ -21,7 +21,7 @@ Classes:
 """
 from enum import Enum
 import math
-from typing import Optional
+from typing import List, Optional
 
 # --- Helper Accessors ---
 
@@ -49,6 +49,21 @@ def default_predictor_for(product_type: str, decimals=None, data_type: Optional[
             and (data_type is None or is_float_dtype(data_type))):
         return DEFAULT_UNROUNDED_ERROR_PREDICTOR
     return DEFAULT_PREDICTOR_BY_TYPE.get(product_type, DEFAULT_DEM_PREDICTOR)
+
+def jpeg_layout_options(bands: int, cog: bool) -> List[str]:
+    """
+    Creation options for the layout of a JPEG image with this many bands.
+
+    Three bands are stored as YCbCr: the COG driver does so by itself, GTiff has to be told.
+    The codec takes no more than four components, so further bands are stored one by one.
+
+    Example:
+        >>> jpeg_layout_options(3, cog=False), jpeg_layout_options(4, cog=False), jpeg_layout_options(5, cog=True)
+        (['PHOTOMETRIC=YCBCR'], [], ['INTERLEAVE=BAND'])
+    """
+    if bands == 3 and not cog:
+        return ['PHOTOMETRIC=YCBCR']
+    return ['INTERLEAVE=BAND'] if bands > 4 else []
 
 def default_raster_type_for(product_type: str, source: Optional[str] = None) -> str:
     """AREA_OR_POINT for a product type, in GDAL's own spelling.
@@ -159,6 +174,10 @@ DEFAULT_TILE_SIZE = 512
 
 # Compression quality and levels
 DEFAULT_QUALITY = 90
+
+#: A 16-bit image that stays below this value uses a quarter of its range at most. JXL judges an
+#: error against the whole range, and such an image loses at least three times as much of its own.
+JXL_DARK_BELOW = 2 ** 14
 DEFAULT_DEFLATE_LEVEL = 6
 DEFAULT_ZSTD_LEVEL = 9
 

@@ -1,6 +1,6 @@
 # GeoTIFF Toolkit - Testing Guide
 
-**Status**: ✅ **2,356 tests** | **Doctests enabled** | **Production Ready**
+**Status**: ✅ **2,623 tests** | **Doctests enabled** | **Production Ready**
 
 This guide provides comprehensive information about testing GTTK (GeoTIFF ToolKit).
 
@@ -47,13 +47,13 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 2,356
+- **Total Tests**: 2,623
 - **Success Rate**: 100%
 - **Test Categories**:
-  - Unit Tests: 1,858 tests (models, processors, extractors, formatters, utilities)
-  - Doctests: 124 (115 in `gttk/`, 9 in `tests/`)
-  - Integration Tests: 291 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
-  - E2E Tests: 70 tests (CLI commands)
+  - Unit Tests: 2,021 tests (models, processors, extractors, formatters, utilities)
+  - Doctests: 130 (121 in `gttk/`, 9 in `tests/`)
+  - Integration Tests: 388 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
+  - E2E Tests: 71 tests (CLI commands)
   - Benchmark smoke tests: 13 tests (every statistics benchmark, once at 256×256)
 
 Counts here and in the tree below are from `pytest --collect-only`; doctests
@@ -105,14 +105,15 @@ tests/
 │   ├── fake_osgeo4w.py                          # An OSGeo4W-shaped tree over the conda tools (POSIX)
 │   ├── mock_geotiff_factory.py                  # MockGeoTIFF generator
 │   └── statistics_helpers.py                    # Statistics test utilities
-├── unit/                                        # Unit tests (1,858)
-│   ├── test_data_models.py                      # Data classes (133)
+├── unit/                                        # Unit tests (2,021)
+│   ├── test_data_models.py                      # Data classes; a comparison has the columns of both files (135)
 │   ├── test_cli_help.py                         # Rendered command-line help (102)
 │   ├── test_readme_option_tables.py             # README option tables pinned to the parser (14)
-│   ├── test_geotiff_processor.py                # GeoTIFF processing; NoData at the band's precision (77)
+│   ├── test_geotiff_processor.py                # GeoTIFF processing; NoData at the band's precision; the tolerance of LERC (92)
 │   ├── test_i18n.py                             # Toolbox language detection & catalogs (67)
 │   ├── test_overview_control.py                 # Overview & thread control on the COG path (78)
-│   ├── test_gdal_scripts.py                     # Scripts run under OSGeo4W take paths from argv, and round as the library does (85)
+│   ├── test_gdal_scripts.py                     # Scripts run under OSGeo4W take paths from argv, and round as the library does (86)
+│   ├── test_markdown_formatter.py               # Text of a file reads as it stands there, and no markup in it takes effect (71)
 │   ├── test_band_units.py                       # --unit: parsing, whose unit it is, a unit against its vertical frame (63)
 │   ├── test_srs_logic.py                        # SRS/CRS logic (64)
 │   ├── test_validation_extractors.py            # Validation value extraction (58)
@@ -127,7 +128,8 @@ tests/
 │   ├── test_statistics_type_utilities.py        # Native dtype utilities (32)
 │   ├── test_import_side_effects.py              # Importing GTTK leaves the host process alone; thread-local settings (50)
 │   ├── test_discard_lsb.py                      # DISCARD_LSB decimals-to-bits helper (30)
-│   ├── test_report_formatters.py                # Report formatting (30)
+│   ├── test_benchmark_cases.py                  # The test cases of `gttk test`: built in, or from a table saved by Excel (34)
+│   ├── test_report_formatters.py                # Report formatting (32)
 │   ├── test_validation_loader.py                # TOML rule loading, in name order (40)
 │   ├── test_mock_factory.py                     # MockGeoTIFF factory itself (27)
 │   ├── test_preprocessor.py                     # Data preprocessing; the software stamp, NoData-safe rounding, no error lost, GEO_METADATA (115)
@@ -144,20 +146,20 @@ tests/
 │   ├── test_path_helpers.py                     # Report opening on every platform, output tree, sidecar search order (21)
 │   ├── test_config_loader.py                    # Where config.toml comes from, quietly, and only live keys (12)
 │   ├── test_cli_defaults.py                     # One default per option: command line, dataclass, dialog (9)
-│   ├── test_section_renderers.py                # Section rendering (11)
+│   ├── test_section_renderers.py                # Section rendering (14)
 │   ├── test_log_helpers.py                      # Logging helpers, startup env checks, no arcpy initialiser (10)
 │   ├── test_i18n_catalog.py                     # Spanish catalog pinned to the toolbox (8)
-│   ├── test_script_arguments.py                 # optimize's guards: no in-place writes, band check; defaults that depend on the raster (35)
+│   ├── test_script_arguments.py                 # optimize's guards: no in-place writes, band check; defaults that depend on the raster (44)
 │   ├── test_custom_vertical_crs_compound.py     # Custom vertical CRS into a compound CRS (7)
 │   ├── test_dependency_manifests.py             # The three manifests agree with the imports (6)
 │   ├── test_optimize_arc_wiring.py              # ArcGIS optimize path wiring (6)
 │   ├── test_versions.py                         # One version number, in every place it is written (7)
 │   ├── test_pytest_config.py                    # Coverage opt-in & the CI policy pinned (6)
-│   ├── test_toolbox_load.py                     # Loading the .pyt the way ArcGIS Pro does; PROJ under both names; what the Optimize dialog hands over (15)
+│   ├── test_toolbox_load.py                     # Loading the .pyt the way ArcGIS Pro does; PROJ under both names; what the dialogs fill in and hand over, and calls from a script (36)
 │   ├── test_scratch_locations.py                # Scratch files never land in the working directory (4)
 │   ├── test_statistics_accuracy.py              # OnlineStatistics against NumPy, block by block (4)
 │   ├── test_statistics_passes.py                # optimize reads the raster once for statistics, and only for the sidecar (8)
-│   ├── test_tiff_tag_parser.py                  # Unparsable tags stay, a missing lookup says so (4)
+│   ├── test_tiff_tag_parser.py                  # Unparsable tags stay, a missing lookup says so, a text keeps its spaces (7)
 │   ├── test_docs_pinned.py                      # Counts, markers, paths and dotted names in the docs, held to the tree (13)
 │   ├── test_developer_guide.py                  # DEVELOPER.md's worked examples, executed (3)
 │   ├── test_gdal_runner.py                      # gdal_runner's stdout protocol and its timeout (4)
@@ -166,30 +168,34 @@ tests/
 │   ├── test_encoding_hygiene.py                 # Every text read and write names its encoding; the PAM sidecar is bytes (4)
 │   ├── test_shipped_resources.py                # Every icon asked for ships; nothing ships unasked (3)
 │   ├── test_custom_vertical_datum_storage.py    # Vertical datum without an EPSG code (1)
-│   ├── test_compare_compression.py              # compare releases both datasets on every path, and shows the unit of both (9)
+│   ├── test_compare_compression.py              # compare releases both datasets on every path, and shows the unit, predictor and tolerance of both (11)
 │   └── test_statistics_nodata_warnings.py       # An unreadable per-band NoData is reported (1)
-├── integration/                                 # Integration tests (291)
-│   ├── test_validation_integration.py           # End-to-end validation workflows (23)
+├── integration/                                 # Integration tests (388)
+│   ├── test_validation_integration.py           # End-to-end validation workflows (24)
 │   ├── test_installed_wheel.py                  # GTTK works from an installed wheel (6)
 │   ├── test_metadata_workflow.py                # Metadata extraction workflows (13)
 │   ├── test_statistics_phase2_accuracy.py       # Blocked path against NumPy and the fast path (12)
 │   ├── test_workspace_location.py               # Memory or disk, the output is the same, and disk is really taken (4)
 │   ├── test_gdal_runner_fake_osgeo4w.py         # gdal_runner run for real through a fake OSGeo4W (8)
-│   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux (33)
+│   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux; the same output as optimize (63)
 │   ├── test_band_unit.py                        # The unit of the values survives optimize, and nothing else changes (59)
 │   ├── test_error_rasters.py                    # Error rasters: overviews, predictor, no error lost, a palette (55)
 │   ├── test_product_header.py                   # A producer's header survives optimize (11)
 │   ├── test_raster_type.py                      # A mask of an elevation model stays PixelIsPoint (5)
 │   ├── test_internal_masks.py                   # What the input shows, the output and its overviews show (39)
+│   ├── test_jpeg_bands.py                       # An image with 1 to 5 bands comes through JPEG (20)
+│   ├── test_jxl_images.py                       # JXL keeps floating-point values, and warns of 16-bit images that are dark to it (16)
+│   ├── test_incomplete_output.py                # An output with tiles that are missing or cut off fails (20)
+│   ├── test_report_text.py                      # A raster whose every text is markup, through every kind of report (10)
 │   ├── test_concurrent_optimize.py              # Two runs on two threads give the sequential outputs (5)
 │   ├── test_statistics_blocked_path.py          # Block-based statistics (9)
 │   └── test_statistics_native_dtype.py          # Native dtype statistics (9)
-├── e2e/                                         # End-to-end CLI tests (70)
+├── e2e/                                         # End-to-end CLI tests (71)
 │   ├── test_read_command.py                     # `gttk read` (17)
 │   ├── test_compare_command.py                  # `gttk compare` (15)
 │   ├── test_optimize_command.py                 # `gttk optimize` (14)
 │   ├── test_optimize_exit_codes.py              # `gttk optimize` exits non-zero on every failure; the finished-product run (11)
-│   ├── test_test_command.py                     # `gttk test` (8)
+│   ├── test_test_command.py                     # `gttk test` (9)
 │   └── test_validate_command.py                 # `gttk validate`, run from outside the repo (5)
 └── benchmarks/                                  # Statistics benchmarks and their smoke test (13)
     ├── benchmark_optimize.py                    # Hand-run: python -m tests.benchmarks.benchmark_optimize
