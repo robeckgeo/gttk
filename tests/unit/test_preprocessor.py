@@ -22,12 +22,13 @@ Comprehensive test coverage for the GeoTIFF preprocessing pipeline including:
 Target: 24 tests with 80%+ code coverage for preprocessor.py
 """
 
+import re
 import pytest
 import numpy as np
 import logging
 from pathlib import Path
 from unittest.mock import Mock
-from osgeo import gdal
+from osgeo import gdal, gdal_array
 
 import gttk.utils.preprocessor as pre
 from gttk.utils.preprocessor import (
@@ -1065,7 +1066,7 @@ class TestRoundingNeverTouchesNoData:
         assert np.array_equal(result.view(np.uint32)[sentinel], source.view(np.uint32)[sentinel])
         expected = np.round(source[~sentinel].astype(np.float64), 2).astype(np.float32)
         assert np.array_equal(result[~sentinel], expected)
-        assert np.isnan(nd) if np.isnan(nodata) else nd == nodata
+        assert np.isnan(nd) if np.isnan(nodata) else nd == np.float32(nodata), 'the value that the pixels hold'
 
     def test_reads_strips_not_the_whole_band(self, mock_geotiff_info, monkeypatch):
         monkeypatch.setattr(pre, 'STRIP_TARGET_BYTES', 1024)
@@ -1127,6 +1128,155 @@ class TestOverviewRoundingKeepsNoData:
         with pytest.raises(ProcessingStepFailedError, match='Overview 0 of band 1'):
             round_overviews(ds, 2)
         ds = None
+
+
+class TestNoErrorGetsLost:
+    """In an error raster 0 means "no error", so no positive error may become 0 (tests/integration/test_error_rasters.py)."""
+
+    @staticmethod
+    def _band(values):
+        array = np.atleast_2d(values)
+        ds = gdal.GetDriverByName('MEM').Create('', array.shape[1], array.shape[0], 1,
+                                                gdal_array.NumericTypeCodeToGDALTypeCode(array.dtype.type))
+        ds.GetRasterBand(1).WriteArray(array)
+        return ds
+
+    def _round(self, values, *args, **kwargs):
+        ds = self._band(values)
+        count = pre._round_band_blockwise(ds.GetRasterBand(1), *args, **kwargs)
+        return ds.ReadAsArray()[0], count
+
+    def test_rounding_lifts_to_one_step_and_counts(self):
+        values = np.array([0, 0.01, 0.04, 0.05, 0.06, 0.14, 7.04, np.nan, -9999], np.float32)
+        result, count = self._round(values, 1, -9999.0, floor=0.1)
+        expected = np.array([0, 0.1, 0.1, 0.1, 0.1, 0.1, 7.0, np.nan, -9999], np.float32)
+        assert np.array_equal(result, expected, equal_nan=True)
+        assert count == (True, 2, 7), '0.05 as Float32 rounds up by itself'
+
+    @pytest.mark.parametrize('decimals', range(8))
+    def test_a_lifted_value_equals_a_rounded_one(self, decimals):
+        """Two spellings of one step would cost compression, and put a value beside the lattice."""
+        step = 1 / 10 ** decimals
+        result, count = self._round(np.array([step / 10, step], np.float32), decimals, None, floor=step)
+        assert result[0] == result[1] == np.round(np.float64(step), decimals).astype(np.float32) and count.raised == 1
+
+    def test_without_a_floor_small_values_round_to_zero(self):
+        result, count = self._round(np.array([0.04, 0.06], np.float32), 1, None)
+        assert result.tolist() == [0, np.float32(0.1)] and count.raised == 0
+
+    @pytest.mark.parametrize('dtype', [np.float32, np.float64])
+    @pytest.mark.parametrize('tolerance', [0.1, 0.03, 0.02, 0.01, 0.25])
+    def test_a_tolerance_lifts_to_at_least_itself(self, dtype, tolerance):
+        """As Float32, 0.01 is less than 0.01, and beside a 0 LERC made a 0 of it."""
+        values = np.array([0, tolerance / 2, tolerance, 3 * tolerance], dtype)
+        args = OptimizeArguments(product_type='error', algorithm='LERC', max_z_error=tolerance)
+        result, count = self._round(values, None, None, floor=pre.error_floor(args, dtype.__name__.capitalize()))
+        assert float(result[1]) >= tolerance and result[1] == pytest.approx(tolerance, rel=1e-6)
+        assert result[2] == result[1] and result[0] == 0 and result[3] == values[3]
+        assert count.raised == 1, 'a value at the tolerance moves by its last bit at most, and is not counted'
+
+    def test_a_tolerance_on_integers(self):
+        for tolerance, expected in ((1.5, [0, 2, 2, 3]), (0.1, [0, 1, 2, 3])):
+            args = OptimizeArguments(product_type='error', algorithm='LERC', max_z_error=tolerance)
+            result, count = self._round(np.array([0, 1, 2, 3], np.uint8), None, None, pre.error_floor(args, 'Byte'))
+            assert result.tolist() == expected and count.raised == (expected[1] == 2)
+
+    @pytest.mark.parametrize('given,data_type,expected', [
+        ({}, 'Float64', 0.1), ({'decimals': 2}, 'Float32', float(np.float32(0.01))), ({'decimals': 'none'}, 'Float32', None),
+        ({}, 'Int16', None), ({'algorithm': 'LERC'}, 'Float64', 0.1), ({'algorithm': 'LERC'}, 'Int16', 1),
+        ({'algorithm': 'LERC', 'max_z_error': 0.01}, 'Float32', float(np.nextafter(np.float32(0.01), np.float32(1)))),
+        ({'algorithm': 'LERC', 'max_z_error': 0}, 'Float32', None), ({'algorithm': 'NONE', 'decimals': 1}, 'Float32', None),
+        ({'product_type': 'scientific', 'decimals': 1}, 'Float32', None),
+        ({'product_type': 'dem', 'vertical_srs': 'EPSG:5703', 'algorithm': 'LERC'}, 'Float32', None),
+    ])
+    def test_the_floor_is_a_number_the_band_can_hold(self, given, data_type, expected):
+        assert pre.error_floor(OptimizeArguments(**({'product_type': 'error'} | given)), data_type) == expected
+
+    def test_overviews_are_held_to_it(self, tmp_path):
+        ds = gdal.GetDriverByName('GTiff').Create(str(tmp_path / 'ovr.tif'), 64, 64, 1, gdal.GDT_Float32)
+        values = np.zeros((64, 64), np.float32)
+        values[::2, ::2] = 0.1
+        ds.GetRasterBand(1).WriteArray(values)
+        ds.FlushCache()
+        ds.BuildOverviews('AVERAGE', [2], options=['COMPRESS=NONE'])
+        ds = round_overviews(ds, 1, 0.1)
+        assert np.unique(ds.GetRasterBand(1).GetOverview(0).ReadAsArray()) == [np.float32(0.1)]
+
+    @pytest.mark.parametrize('scale,offset,values,fails', [
+        (None, None, [0, 1], False), (None, None, [-1, 1], True), (0.1, None, [-3, 1], True),
+        (1, 5, [-5, 1], False), (1, 5, [-6, 1], True), (-1, 0, [-5, -1], False), (-1, 0, [-5, 1], True),
+    ])
+    def test_negative_means_the_value_not_the_number_in_the_file(self, scale, offset, values, fails):
+        ds = self._band(np.array(values, np.int16))
+        if scale is not None:
+            ds.GetRasterBand(1).SetScale(scale)
+        if offset is not None:
+            ds.GetRasterBand(1).SetOffset(offset)
+        if not fails:
+            return pre.refuse_negative_errors(ds)
+        with pytest.raises(ProcessingStepFailedError, match='1 of 2'):
+            pre.refuse_negative_errors(ds)
+
+    def test_the_message_counts_what_is_shown(self):
+        values = np.full((40, 40), 0.5, np.float32)
+        values[0, :7], values[1, :5], values[2, :3] = -9999, np.nan, -32767.1234
+        ds = self._band(values)
+        ds.GetRasterBand(1).SetNoDataValue(-32767.1234)
+        with pytest.raises(ProcessingStepFailedError, match=r'7 of 1,592, the smallest -9999\..*--nodata'):
+            pre.refuse_negative_errors(ds)
+
+    @pytest.mark.parametrize('dtype', [np.float32, np.float64])
+    @pytest.mark.parametrize('hidden', [np.finfo(np.float32).min, -99999.123, -32767.1234567, -0.001, -9999, -np.inf])
+    def test_the_message_names_a_value_that_nodata_takes(self, dtype, hidden):
+        ds = self._band(np.array([hidden, 1.5], dtype))
+        with pytest.raises(ProcessingStepFailedError) as failure:
+            pre.refuse_negative_errors(ds)
+        named = re.search(r"If (\S+) stands for 'no data'", str(failure.value)).group(1)
+        assert f'the smallest {named}.' in str(failure.value) and dtype(float(named)) == dtype(hidden)
+        ds.GetRasterBand(1).SetNoDataValue(float(named))
+        pre.refuse_negative_errors(ds)
+
+    @pytest.mark.parametrize('named', [-32767.1235, -32767.12])
+    def test_close_to_nodata_is_not_nodata(self, named):
+        """GDAL hides what is within 5e-7 of the NoData value. Rounding does not, and would show it as -32767.1."""
+        ds = self._band(np.array([-32767.1234567, 1.5], np.float64))
+        ds.GetRasterBand(1).SetNoDataValue(named)
+        assert ds.GetRasterBand(1).GetMaskBand().ReadAsArray()[0, 0] == 0
+        with pytest.raises(ProcessingStepFailedError, match='1 of 2, the smallest -32767.1234567'):
+            pre.refuse_negative_errors(ds)
+
+    def test_of_a_scaled_raster_it_names_the_stored_number(self):
+        ds = self._band(np.array([-32768, -3, 150], np.int16))
+        ds.GetRasterBand(1).SetScale(0.01)
+        with pytest.raises(ProcessingStepFailedError, match=r"2 of 3, the smallest -327.68 \(stored as -32768\)\..*"
+                                                            r"If -32768 stands for 'no data'"):
+            pre.refuse_negative_errors(ds)
+
+    def test_what_a_mask_hides_is_no_error(self):
+        ds = self._band(np.array([-9999, 1.5], np.float32))
+        ds.CreateMaskBand(gdal.GMF_PER_DATASET)
+        ds.GetRasterBand(1).GetMaskBand().WriteArray(np.array([[0, 255]], np.uint8))
+        pre.refuse_negative_errors(ds)
+        ds.GetRasterBand(1).GetMaskBand().WriteArray(np.array([[255, 255]], np.uint8))
+        with pytest.raises(ProcessingStepFailedError, match='1 of 2'):
+            pre.refuse_negative_errors(ds)
+
+    @pytest.mark.parametrize('values', [[np.nan, np.nan], [-9999, -9999]])
+    def test_a_raster_without_values_passes(self, values):
+        ds = self._band(np.array(values, np.float32))
+        ds.GetRasterBand(1).SetNoDataValue(-9999)
+        pre.refuse_negative_errors(ds)
+
+    def test_a_nodata_value_only_the_option_names_keeps_its_bits(self, mock_geotiff_info):
+        """Without a tag in the input, rounding took -32767.1234 for a value and made -32767.12 of it."""
+        source = np.full((32, 32), 1.234, np.float32)
+        source[0, :5] = -32767.1234
+        for product in (dict(product_type='error'), dict(product_type='dem', vertical_srs='EPSG:5703')):
+            mock_geotiff_info.nodata = None
+            args = OptimizeArguments(**product, decimals=2, nodata=-32767.1234)
+            result, nodata, _ = _run(_float_dataset(source), args, mock_geotiff_info)
+            assert np.all(result[0, :5] == np.float32(-32767.1234)) and nodata == np.float32(-32767.1234)
+            assert np.all(result[1:] == np.float32(1.23))
 
 
 class TestGeoMetadataStep:

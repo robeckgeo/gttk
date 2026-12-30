@@ -307,6 +307,8 @@ def _call_optimize_geotiff(
         product_type = type_val,
         algorithm = optimize_params.get(COL_ALGORITHM),
         vertical_srs = optimize_params.get(COL_VERTICAL_SRS, None),
+        # The frame in the rows is a stand-in, not a statement about the input: no unit can contradict it.
+        unit = 'none' if type_val == 'dem' else None,
         nodata = optimize_params.get(COL_NODATA, None),
         level = int(optimize_params[COL_LEVEL]) if optimize_params.get(COL_LEVEL) else None,
         predictor = int(optimize_params[COL_PREDICTOR]) if optimize_params.get(COL_PREDICTOR) else None,
@@ -1142,7 +1144,6 @@ def _process_script_baseline(source_file: Path, args: TestArguments, excel_write
     baseline_processing_params = {
         COL_TYPE: 'baseline', # Use type from first test case for consistency
         COL_ALGORITHM: ALGO_NONE,
-        'vertical_srs': 'EGM2008'  # Add vertical SRS for DEM processing; it doesn't matter which one for testing
     }
     assert args.temp_dir is not None, "temp_dir must be set"
     baseline_temp_filepath = _generate_temp_filename(

@@ -20,7 +20,7 @@
 		</usage>
 		<parameters>
 			<param name="input_path" displayname="Input GeoTIFF, Raster Layer, or Folder" type="Required" direction="Input" datatype="Raster Layer; File; Folder" expression="input_path">
-				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Source GeoTIFF file to optimize and compress. Can be any valid GeoTIFF including DEMs, imagery, or thematic data. When a folder is given, every GeoTIFF in it is processed.</SPAN></P></DIV></DIV></dialogReference>
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Source GeoTIFF file to optimize and compress. Can be any valid GeoTIFF including DEMs, imagery, or thematic data. When a folder is given, every GeoTIFF in it is processed. If some of them fail, the tool finishes the others and ends with an error; its messages name the files that failed.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="output_path" displayname="Output GeoTIFF or Folder" type="Required" direction="Output" datatype="File; Folder" expression="output_path">
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Path for the optimized output file. The tool will create a Cloud Optimized GeoTIFF (COG) with compression and proper internal structure.</SPAN></P></DIV></DIV></dialogReference>
@@ -44,16 +44,16 @@
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Quality setting for JPEG or JXL compression (75-100). Default is 90, which provides visually lossless results for most imagery. Higher values (95-99) reduce artifacts but increase file size. Lower values (75-85) increase compression but may show visible artifacts.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="predictor" displayname="Predictor" type="Optional" direction="Input" datatype="String" expression="{predictor}">
-				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Predictor for LZW, DEFLATE, and ZSTD. Pre-filled from the product type: 2 (horizontal differencing) for integer and rounded floating-point data such as DEMs, 3 (floating-point) for unrounded floating-point data such as scientific rasters, 1 (none) for thematic data. Predictor 3 falls back to 2 on integer rasters.</SPAN></P></DIV></DIV></dialogReference>
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Predictor for LZW, DEFLATE, and ZSTD. Pre-filled from the product type: 2 (horizontal differencing) for elevation models and imagery, 3 (floating-point) for scientific data, 1 (none) for error models and thematic data. Rounded errors differ from their neighbors by noise of a few steps, which compresses best without a predictor. Predictor 3 falls back to 2 on integer rasters.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="level" displayname="Compression Level" type="Optional" direction="Input" datatype="Long" expression="{level}">
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Compression level for DEFLATE (1-9) or ZSTD (1-22). Higher values compress better but encode more slowly. Pre-filled with the codec's default: DEFLATE 6, ZSTD 9.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="max_z_error" displayname="Max Z Error (LERC)" type="Optional" direction="Input" datatype="Double" expression="{max_z_error}">
-				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Maximum allowed error for LERC compression in the same units as the data. Use 0 for lossless LERC. For elevation in meters, 0.01 = 1 cm precision. Pre-filled with 0.01 for elevation models and 0.1 for error models. WARNING: Do not use lossy LERC on hydro-conditioned DEMs as it may alter flow directions.</SPAN></P></DIV></DIV></dialogReference>
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Maximum allowed error for LERC compression in the same units as the data. Use 0 for lossless LERC. For elevation in meters, 0.01 = 1 cm precision. Pre-filled with 0.01 for elevation models and 0.1 for error models. In an error model, positive errors below this limit are raised to it first, because LERC could turn them into 0, which means 'no error'; a message says how many. WARNING: Do not use lossy LERC on hydro-conditioned DEMs as it may alter flow directions.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="decimals" displayname="Decimal Places for Rounding" type="Optional" direction="Input" datatype="Long" expression="{decimals}">
-				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Number of decimal places to round floating-point data to before compression. Rounding removes pseudo-precision and improves compression markedly. Pre-filled from the product type: 2 (1 cm) for elevation models, 1 (10 cm) for error models, none for scientific data. Not used for imagery, thematic data, or LERC.</SPAN></P></DIV></DIV></dialogReference>
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Number of decimal places to round floating-point data to before compression. Rounding removes pseudo-precision and improves compression markedly. Pre-filled from the product type: 2 (1 cm) for elevation models, 1 (10 cm) for error models, none for scientific data. In an error model, positive errors that would be rounded to 0 become the smallest step instead (0.1 at one decimal place), because 0 means 'no error'; a message says how many. Not used for imagery, thematic data, or LERC.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="tile_size" displayname="Tile Size (in pixels)" type="Optional" direction="Input" datatype="Long" expression="{tile_size}">
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Tile size in pixels for the primary image and overviews. Default is 512. Use 256 for web mapping, 512 for general use, or 1024 for large images or processing workflows.</SPAN></P></DIV></DIV></dialogReference>
@@ -89,7 +89,7 @@
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Automatically open the comparison report in your default browser (HTML) or text editor (Markdown) after generation.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="overview_resampling" displayname="Overview Resampling" type="Optional" direction="Input" datatype="String" expression="{overview_resampling}">
-				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Resampling kernel used to build the overview pyramids. Pre-filled from the product type: BILINEAR for elevation, error, and scientific surfaces; NEAREST for imagery and thematic data. Kernels that blend neighboring pixels (AVERAGE, BILINEAR, CUBIC, CUBICSPLINE, LANCZOS, RMS, GAUSS) must not be used on categorical data, where they invent classes that do not exist.</SPAN></P></DIV></DIV></dialogReference>
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Resampling kernel used to build the overview pyramids. Pre-filled from the product type: BILINEAR for elevation and scientific surfaces; NEAREST for error models, imagery, and thematic data. Kernels that blend neighboring pixels (AVERAGE, BILINEAR, CUBIC, CUBICSPLINE, LANCZOS, RMS, GAUSS) must not be used on categorical data, where they invent classes that do not exist. In an error model they invent errors that no pixel has; RMS is the average that fits errors. A raster with a palette takes only NEAREST or MODE: a pre-filled BILINEAR becomes NEAREST.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 			<param name="overview_compress" displayname="Overview Compression" type="Optional" direction="Input" datatype="String" expression="{overview_compress}">
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Compression codec for the overview pyramids. Leave blank to use the same codec as the main image. WEBP is accepted for overviews only.</SPAN></P></DIV></DIV></dialogReference>
@@ -102,6 +102,9 @@
 			</param>
 			<param name="report" displayname="Generate Comparison Report" type="Optional" direction="Input" datatype="Boolean" expression="{report}">
 				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Generate the before/after comparison report after optimizing. Uncheck for batch runs over a folder where one report per file is not wanted.</SPAN></P></DIV></DIV></dialogReference>
+			</param>
+			<param name="unit" displayname="Unit of the Values" type="Optional" direction="Input" datatype="String" expression="{unit}">
+				<dialogReference><DIV STYLE="text-align:Left;"><DIV><P><SPAN>Unit of the raster's values, such as m, ft, degree, or percent. It is written to the output; the values are not converted. Leave blank to keep the input's unit. For several bands, give one unit for all of them or a list separated by commas, with none for a band without a unit. In an elevation model, the unit must agree with the vertical SRS. An error model should always have one, because nothing else in the file says what its numbers are.</SPAN></P></DIV></DIV></dialogReference>
 			</param>
 		</parameters>
 	</tool>

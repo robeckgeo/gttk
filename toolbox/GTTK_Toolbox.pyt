@@ -127,6 +127,7 @@ try:
     import gttk.tools.read_metadata as rm
     import gttk.tools.test_compression as tc
     import gttk.tools.validate_metadata as vm
+    from gttk.utils.band_units import NO_UNIT, parse_units
     from gttk.utils.srs_logic import VERTICAL_SRS_NAME_MAP
     from gttk.utils.section_registry import ALL_SECTIONS, PRODUCER_SECTIONS, ANALYST_SECTIONS, get_config
     import gttk.utils.optimize_constants as C
@@ -686,6 +687,14 @@ class OptimizeCompression:
             category=OVERVIEW_CATEGORY)
         param_report.value = True
 
+        # Last for the same reason: its place would be beside "NoData Value".
+        param_unit = arcpy.Parameter(
+            displayName=_("Unit of the Values"),
+            name="unit",
+            datatype="GPString",
+            parameterType="Optional",
+            direction="Input")
+
         params = [
             param_input, param_output, param_product_type, param_raster_type,
             param_vertical_srs, param_nodata, param_algorithm, param_quality,
@@ -694,7 +703,7 @@ class OptimizeCompression:
             param_overviews, param_mask_nodata, param_mask_alpha, param_add_to_map,
             param_report_format, param_report_suffix, param_open_report,
             param_overview_resampling, param_overview_compress,
-            param_overview_predictor, param_num_threads, param_report
+            param_overview_predictor, param_num_threads, param_report, param_unit
         ]
         return params
 
@@ -857,7 +866,13 @@ class OptimizeCompression:
     def updateMessages(self, parameters):
         """Modify the messages created by internal validation for each tool
         parameter. This method is called after internal validation."""
-        return
+        unit = parameters[28].valueAsText
+        try:
+            parse_units(unit or NO_UNIT)
+        except ValueError:
+            parameters[28].setErrorMessage(_(
+                "The unit '{unit}' has an empty entry. Use 'none' for a band without a unit."
+            ).format(unit=unit))
 
     def execute(self, parameters, messages):
         """The source code of the tool."""
@@ -909,6 +924,7 @@ class OptimizeCompression:
         overview_predictor = PREDICTOR.code(parameters[25].valueAsText)
         num_threads = parameters[26].valueAsText
         report = parameters[27].value
+        unit = parameters[28].valueAsText or None
 
         # --- Validate JPEG + RGBA + mask_alpha=False (unsupported) ---
         # If the input has an alpha band and JPEG is selected while the user disabled mask_alpha,
@@ -971,6 +987,14 @@ class OptimizeCompression:
         if algorithm not in [CA.DEFLATE.value, CA.ZSTD.value]:
             level = None
 
+        # What the dialog filled in is no choice of the user, and the input can call for
+        # another value: a raster with a palette takes no kernel that blends.
+        prefilled = self._resolved(product_type, algorithm)
+        if predictor == prefilled.predictor:
+            predictor = None
+        if overview_resampling == prefilled.overview_resampling:
+            overview_resampling = None
+
         # --- Build Argument Dictionary for optimize_compression_arc.main ---
         # Note: optimize_compression_arc.py handles None for optional args
         args = OptimizeArguments(
@@ -979,6 +1003,7 @@ class OptimizeCompression:
             product_type=product_type,
             raster_type=raster_type,
             vertical_srs=vertical_srs_name,
+            unit=unit,
             nodata=nodata if nodata != '' else None,
             algorithm=algorithm,
             quality=quality,
@@ -1006,7 +1031,9 @@ class OptimizeCompression:
 
         # --- Run the optimize_compression script ---
         try:
-            oc.optimize_compression(args)
+            if oc.optimize_compression(args):
+                messages.addErrorMessage(_("Some files could not be optimized. The messages above name them."))
+                return
             messages.addMessage(_("Tool completed successfully."))
 
             if add_to_map:

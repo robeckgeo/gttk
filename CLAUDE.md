@@ -84,14 +84,16 @@ Located in `gttk/utils/validation/`:
 - `gttk/utils/metadata_extractor.py` - GeoTIFF metadata extraction
 - `gttk/utils/geotiff_processor.py` - GeoTIFF processing logic
 - `gttk/utils/srs_logic.py` - Spatial reference system handling (compound CRS, vertical datums)
+- `gttk/utils/band_units.py` - The unit of the values, for both optimize paths: `resolve_units()` settles it from the *input*, before any work (`--unit`, the band's own item or, for `error`, the vertical frame that the output loses); `check_written_units()` reads it back from the output with PAM off. A `dem` whose unit contradicts its vertical frame fails
+- `gttk/utils/script_arguments.py` - The arguments of each tool. `explicit_fields` names what the caller chose; `settle_for_input()` settles the defaults of an optimize run that depend on its raster (predictor, raster type, overview kernel), once per file
 - `gttk/utils/gdal_runner.py` - GDAL subprocess wrapper for ArcGIS isolation
 - `gttk/utils/esri_epsg_lookup.py` - Esri CRS name to EPSG code lookup
-- `gttk/utils/preprocessor.py` - The optimize pipeline's preprocessing: `Workspace` holds the intermediates in `/vsimem` or, when they would not fit in memory, beside the output; `software_tag()` is the optional `TIFFTAG_SOFTWARE` stamp; rounding is strip by strip and never touches NoData or non-finite pixels; a `--geo-metadata` record is embedded through `gttk/utils/geo_metadata_writer.py`, pretty-printed and C14N-verified
+- `gttk/utils/preprocessor.py` - The optimize pipeline's preprocessing: `Workspace` holds the intermediates in `/vsimem` or, when they would not fit in memory, beside the output; `software_tag()` is the optional `TIFFTAG_SOFTWARE` stamp; rounding is strip by strip and never touches NoData or non-finite pixels; in an error raster no positive value becomes 0 (`error_floor()`) and a negative one fails the run (`refuse_negative_errors()`); a `--geo-metadata` record is embedded through `gttk/utils/geo_metadata_writer.py`, pretty-printed and C14N-verified
 - `gttk/utils/gdal_env.py` - `gdal_env()`: GTTK's GDAL configuration for one operation, thread-local; the PROJ network flag is per process and counted under a lock; `UseExceptions()` is the host's call (the CLI makes it in `main()`)
 - `gttk/main.py` - `main()` returns the exit status (a tool's own non-zero status is passed on; a batch with a failed file exits 1); `python -m gttk` and the console script both `sys.exit(main())`
 
 ### ArcGIS Pro Integration
-- `gttk/tools/optimize_compression_arc.py` - Uses OSGeo4W GDAL via subprocess to avoid ArcGIS GDAL conflicts
+- `gttk/tools/optimize_compression_arc.py` - Uses OSGeo4W GDAL via subprocess to avoid ArcGIS GDAL conflicts. The scripts it generates run under another interpreter, so they repeat the rounding of `gttk/utils/preprocessor.py`: change both; `test_gdal_scripts.py` compares the two bit for bit
 - `toolbox/GTTK_Toolbox.pyt` - ArcGIS Pro Python Toolbox
 - OSGeo4W path configured in `config.toml`
 - `gttk/i18n.py` - Toolbox language: detection (`GTTK_LANG` → `config.toml` `[gui] language` → Pro's `ARCGISPRO_UILANGID` registry value → Windows display language), `_()` over TOML catalogs in `gttk/resources/i18n/<lang>.toml` (keyed by the English string), `Picklist` for translated dialog choices that stay codes internally, and `sync_sidecars()` which copies `toolbox/i18n/<lang>/*.pyt.xml` beside the toolbox on load (copies are gitignored). Spanish user docs: `README.es.md`, `toolbox/README.es.md`
@@ -105,7 +107,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-1968 tests total (1644 unit, 122 integration, 70 E2E, 13 benchmark smoke, 119 doctests -- 110 in `gttk/`
+2356 tests total (1858 unit, 291 integration, 70 E2E, 13 benchmark smoke, 124 doctests -- 115 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests
@@ -178,24 +180,31 @@ Toolbox language coverage:
 - `test_i18n_catalog.py` - every `_()` string in the `.pyt` has a Spanish entry, no orphans, placeholders intact
 - `test_toolbox_sidecars.py` - each language's `.pyt.xml` documents exactly the dialog's parameters and labels
 - `test_optimize_arc_wiring.py` - the ArcGIS optimize path binds its GDAL options and logs to the GP pane
-- `test_toolbox_load.py` - the `.pyt` loads under a fake `arcpy` in both languages, prefers its own checkout, and points PROJ at OSGeo4W's `proj.db` under both `PROJ_DATA` and `PROJ_LIB`
+- `test_toolbox_load.py` - the `.pyt` loads under a fake `arcpy` in both languages, prefers its own checkout, and points PROJ at OSGeo4W's `proj.db` under both `PROJ_DATA` and `PROJ_LIB`; the Optimize dialog hands over the unit, but no default that it filled in itself, and a folder run with a failed file does not end as a success
 
 ArcGIS path coverage (POSIX, through `tests/fixtures/fake_osgeo4w.py`, an OSGeo4W-shaped tree whose
 tools are the conda environment's; skipped on Windows, where the real OSGeo4W is the fixture):
 - `test_gdal_runner_fake_osgeo4w.py` - the isolated environment, command resolution, the stdin payload protocol and projection extraction, run for real
-- `test_optimize_arc_on_linux.py` - `optimize-arc`'s orchestration end to end: a DEM to a COG with a compound CRS and PAM statistics, an RGBA image to an internal mask, an input named like a Python statement, a NaN-NoData DEM rounded with its producer's `TIFFTAG_SOFTWARE` kept, an explicit GEO_METADATA record embedded, a directory of masks that keep their own raster types
+- `test_optimize_arc_on_linux.py` - `optimize-arc`'s orchestration end to end: a DEM to a COG with a compound CRS and PAM statistics, an RGBA image to an internal mask, an input named like a Python statement, a NaN-NoData DEM rounded with its producer's `TIFFTAG_SOFTWARE` kept, an explicit GEO_METADATA record embedded, a directory of masks that keep their own raster types, the units and the rules for error rasters, a directory with a file that fails
+
+Units and error rasters:
+- `test_band_units.py` - parsing `--unit`, whose unit it is for each product type, the two feet, a unit against the vertical frame
+- `test_band_unit.py` (integration) - the unit from input to output for each product type, COG and GeoTIFF, with a mask and with several bands; nothing else in the file changes
+- `test_error_rasters.py` (integration) - overviews hold only errors of the raster, the predictor follows the rounding, no error becomes 0, a negative one fails, a one-byte raster with a palette comes through whole
+- `test_gdal_scripts.py` - the generated scripts of the ArcGIS path round, lift and refuse as the library does, bit for bit
+- `test_compare_compression.py` - the comparison report shows a unit that one of the two files lacks
 
 Product headers and exit status:
 - `test_product_header.py` (integration) - a producer's `TIFFTAG_SOFTWARE` survives `--software-stamp False`, the input's GEO_METADATA arrives byte for byte, a `--geo-metadata` record is embedded readable and C14N-equal, NoData posts keep their bits through rounding
 - `test_raster_type.py` (integration) - thematic data keep the input's PixelIsPoint, per file in a directory run, and `--raster-type` has the last word
-- `test_internal_masks.py` (integration) - what the input shows, the output shows: NoData, a mask or an alpha band, in one tile and in several, COG and GeoTIFF, pixel by pixel
+- `test_internal_masks.py` (integration) - what the input shows, the output shows: NoData, a mask or an alpha band, in one tile and in several, COG and GeoTIFF, pixel by pixel; the overviews show the pixels of the raster, whatever its NoData value
 - `test_geo_metadata_writer.py` - the record reader: pretty-printed, C14N-verified, UTF-8 whatever the file was, errors for a missing, malformed or oversize record
 - `test_main_dispatch.py` - `main()` passes a tool's status on; a requested report, `.aux.xml` or record that is not produced raises
 - `test_optimize_exit_codes.py` (E2E) - `python -m gttk optimize` exits non-zero on every failure path and 0 on a finished-product run whose header is checked tag by tag
 - `test_concurrent_optimize.py` (integration) - two optimizations on two threads give the sequential outputs
 
 Statistics accuracy:
-- `test_statistics_passes.py` - `gttk optimize` computes statistics once for the write; `--report` is what adds the other two
+- `test_statistics_passes.py` - `gttk optimize` computes statistics once, for the sidecar, and not at all without one; `--report` is what adds the other two
 - `test_statistics_accuracy.py` - `OnlineStatistics` against NumPy, fed block by block
 - `test_statistics_phase2_accuracy.py` - the blocked path against NumPy and against the fast path on four rasters
 

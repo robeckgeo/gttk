@@ -1533,6 +1533,18 @@ class TestFileComparison:
         assert "Decreased by 5.00 MB" in result
         assert "efficient" not in result  # No efficiency text
 
+    @pytest.mark.parametrize('units, columns', [
+        (('m', 'm'), ['m', 'm']), (('m', '-'), ['m', '-']), (('-', 'm'), ['-', 'm']), ((None, None), None)])
+    def test_the_unit_is_a_column_when_the_files_have_one(self, units, columns):
+        base, comp = (FileInfo(name=name, data_type='Float32', is_cog='Yes', is_bigtiff='No', algorithm='DEFLATE',
+                               bands=1, transparency='None', unit=unit) for name, unit in zip(('Base', 'Comp'), units))
+        headers = FileComparison(base_file=base, comp_file=comp).headers
+
+        if columns is None:
+            assert 'Unit' not in headers
+        else:
+            assert [dict(zip(headers, info.to_row(headers)))['Unit'] for info in (base, comp)] == columns
+
 
 @pytest.mark.unit
 @pytest.mark.models

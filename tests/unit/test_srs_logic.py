@@ -557,12 +557,8 @@ class TestGetVerticalSrs:
         extracted_vert = get_vertical_srs(ds)
         ds = None
         
-        # Note: Due to GDAL's handling of compound CRS, this may return None
-        # if the vertical component isn't properly accessible via GetAuthorityCode
-        # This is a known limitation when round-tripping compound CRS through WKT
-        if extracted_vert is not None:
-            assert extracted_vert.GetAuthorityCode(None) == "5703"
-            assert extracted_vert.IsVertical() == 1
+        assert extracted_vert.GetAuthorityCode(None) == "5703"
+        assert extracted_vert.IsVertical() == 1
     
     def test_extract_vertical_compound_egm96(self, tmp_path):
         """Extract EGM96 from compound CRS."""
@@ -594,13 +590,31 @@ class TestGetVerticalSrs:
         extracted_vert = get_vertical_srs(ds)
         ds = None
         
-        # Note: Due to GDAL's handling of compound CRS, this may return None
-        # if the vertical component isn't properly accessible via GetAuthorityCode
-        # This is a known limitation when round-tripping compound CRS through WKT
-        if extracted_vert is not None:
-            assert extracted_vert.GetAuthorityCode(None) == "5773"
-            assert extracted_vert.IsVertical() == 1
-    
+        assert extracted_vert.GetAuthorityCode(None) == "5773"
+        assert extracted_vert.IsVertical() == 1
+
+    @pytest.mark.parametrize("crs,expected", [
+        ('EPSG:4326+3855', 'EGM2008 height'), ('EPSG:4326+5773', 'EGM96 height'),
+        ('EPSG:32610+5703', 'NAVD88 height'), ('EPSG:32610+6360', 'NAVD88 height (ftUS)'),
+        ('EPSG:32610+8228', 'NAVD88 height (ft)'),
+    ])
+    def test_extract_vertical_from_a_file_gdal_wrote(self, tmp_path, crs, expected):
+        """The node of the vertical CRS is VERT_CS; asking for VERTCS found nothing in any file."""
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(crs)
+        create_test_geotiff_with_srs(tmp_path / "in.tif", srs, bands=1, data_type=gdal.GDT_Float32)
+        ds = gdal.Open(str(tmp_path / "in.tif"))
+        assert get_vertical_srs(ds).GetName() == expected
+
+    def test_a_code_of_another_authority_is_not_read_as_epsg(self):
+        """ESRI:115700 is a vertical CRS. Asked for EPSG:115700, GDAL warns and guesses."""
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput('EPSG:32610+ESRI:115700')
+        assert srs.GetAuthorityName('COMPD_CS|VERT_CS') == 'ESRI'
+        ds = gdal.GetDriverByName('MEM').Create('', 8, 8, 1, gdal.GDT_Float32)
+        ds.SetSpatialRef(srs)
+        assert get_vertical_srs(ds) is None
+
     # =========================================================================
     # Test Group 4B: No Vertical Component (3 tests)
     # =========================================================================
@@ -730,7 +744,7 @@ class TestCheckVerticalSrsMismatch:
     # =========================================================================
     
     def test_mismatching_datums_warning(self, tmp_path, caplog):
-        """Mismatching datums should log warning if vertical is extractable."""
+        """Mismatching datums should log a warning."""
         filepath = tmp_path / "mismatch.tif"
         
         # Create dataset with NAVD88
@@ -755,15 +769,7 @@ class TestCheckVerticalSrsMismatch:
             check_vertical_srs_mismatch(ds, "EGM96", str(filepath))
         ds = None
         
-        # Note: Due to GDAL's compound CRS handling, the vertical component may not be
-        # extractable via GetAuthorityCode after round-tripping through WKT.
-        # This test documents that the function handles this gracefully (no crash).
-        # If vertical IS extractable, the warning should appear
-        if "does not match" in caplog.text:
-            assert True  # Warning was logged as expected
-        else:
-            # Vertical wasn't extractable, which is also acceptable behavior
-            assert len(caplog.records) == 0 or "Could not parse" not in caplog.text
+        assert "does not match file's vertical datum 'NAVD88 height'" in caplog.text
     
     # =========================================================================
     # Test Group 5C: Edge Cases (2 tests)

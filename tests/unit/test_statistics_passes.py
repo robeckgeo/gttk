@@ -89,6 +89,12 @@ class TestPassCount:
         _optimize(rgba, tmp_path / 'out.tif', cog=cog, algorithm='JPEG' if cog else 'LZW')
         assert counted_statistics == [1]
 
+    @pytest.mark.parametrize('cog', [True, False])
+    def test_without_the_sidecar_nobody_reads_them(self, rgba, tmp_path, counted_statistics, cog):
+        """The STATISTICS_* items inside a COG are GDAL's own (TestTheOutputStillCarriesThem)."""
+        _optimize(rgba, tmp_path / 'out.tif', cog=cog, write_pam_xml=False)
+        assert counted_statistics == []
+
     def test_the_report_is_what_adds_the_others(self, rgba, tmp_path, counted_statistics):
         """--report, on by default, reads the input and the output again. Those two are
         real work on different pixels -- the input still has its alpha band, the output has
@@ -109,10 +115,11 @@ class TestTheOutputStillCarriesThem:
         for key in ('STATISTICS_MINIMUM', 'STATISTICS_MAXIMUM', 'STATISTICS_MEAN', 'STATISTICS_STDDEV'):
             assert key in text, key
 
-    def test_a_cog_carries_them_inside_the_file_too(self, rgba, tmp_path):
+    @pytest.mark.parametrize('sidecar', [True, False])
+    def test_a_cog_carries_them_inside_the_file_too(self, rgba, tmp_path, sidecar):
         """GDAL's own -stats on the final translate writes these; the sidecar is separate."""
         out = tmp_path / 'out.tif'
-        _optimize(rgba, out, cog=True, algorithm='JPEG')
+        _optimize(rgba, out, cog=True, algorithm='JPEG', write_pam_xml=sidecar)
         gdal.SetConfigOption('GDAL_PAM_ENABLED', 'NO')
         try:
             ds = gdal.Open(str(out))

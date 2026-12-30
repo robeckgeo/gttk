@@ -220,11 +220,13 @@ def profile_table() -> str:
 #: Fields whose source holds whether or not a value was resolved.
 _PROVENANCE_ALWAYS = {
     'nodata': 'inherited from the input file',
+    'unit': 'inherited from the input file',
 }
 
 #: Defaults of a single product type that depend on the input.
 _PROVENANCE_BY_TYPE = {
     ('raster_type', PT.THEMATIC.value): 'Point where the input is Point',
+    ('predictor', PT.ERROR.value): '1, or 3 for unrounded floats',
 }
 
 #: Rules _resolve_defaults applies that comparing across product types cannot reveal.
@@ -248,7 +250,8 @@ _SHOW_SECTIONS = (
     ('masking and nodata', (('--mask-alpha', 'mask_alpha'),
                             ('--mask-nodata', 'mask_nodata'), ('--nodata', 'nodata'))),
     ('output file', (('--cog', 'cog'), ('--tile-size', 'tile_size'),
-                     ('--num-threads', 'num_threads'), ('--raster-type', 'raster_type'))),
+                     ('--num-threads', 'num_threads'), ('--raster-type', 'raster_type'),
+                     ('--unit', 'unit'))),
 )
 
 
@@ -260,7 +263,7 @@ def _provenance(field: str, args, *, concrete: bool = False) -> str:
     """
     if field in _PROVENANCE_ALWAYS:
         return _PROVENANCE_ALWAYS[field]
-    if (field, args.product_type) in _PROVENANCE_BY_TYPE:
+    if (field, args.product_type) in _PROVENANCE_BY_TYPE and getattr(args, field, None) is not None:
         return _PROVENANCE_BY_TYPE[field, args.product_type]
     if getattr(args, field, None) is None:
         # Two different reasons a value is absent, and saying the wrong one misleads:

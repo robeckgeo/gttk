@@ -22,12 +22,17 @@ Classes:
     OptimizeArguments: Arguments for optimize_compression tool.
     ReadArguments: Arguments for the read_metadata tool.
     TestArguments: Arguments for the test_compression tool.
+
+Functions:
+    settle_for_input: Settle the defaults of an optimize run that depend on its raster.
 """
 import logging
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Optional, List, Union
+from typing import Dict, Optional, List, Union
+from gttk.utils.band_units import parse_units
+from gttk.utils.exceptions import ProcessingStepFailedError
 from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT
 import gttk.utils.optimize_constants as oc
 from osgeo import gdal
@@ -87,6 +92,9 @@ class OptimizeArguments(BaseArguments):
     raster_type: Optional[str] = None
     algorithm: Optional[str] = None
     vertical_srs: Optional[str] = None
+    #: What the values are counted in: one unit, or one per band separated by commas. A
+    #: statement, never a conversion; 'none' states nothing. Default: the input's own.
+    unit: Optional[str] = None
     nodata: Optional[float] = None
     decimals: Optional[Union[int, str]] = None  # int places, or 'none' to keep full precision
     predictor: Optional[int] = None
@@ -158,8 +166,8 @@ class OptimizeArguments(BaseArguments):
                     and self.overview_resampling.upper() in oc.INTERPOLATING_RESAMPLING):
                 raise ValueError(
                     f"'{self.overview_resampling.upper()}' interpolates between pixel values and "
-                    f"would invent class codes in the overviews of a thematic product. "
-                    f"Use NEAREST or MODE."
+                    f"would invent class codes in the overviews of a thematic product, or "
+                    f"blend the colors of its palette. Use NEAREST or MODE."
                 )
         if self.raster_type is not None and self.raster_type.strip().lower() not in ('point', 'area'):
             raise ValueError(f"raster_type must be 'point' or 'area', not '{self.raster_type}'.")
@@ -189,6 +197,8 @@ class OptimizeArguments(BaseArguments):
                 raise ValueError("discard_lsb is only applicable to LZW, DEFLATE, or ZSTD compression.")
             if self.product_type not in [PT.DEM.value, PT.ERROR.value, PT.SCIENTIFIC.value]:
                 raise ValueError("discard_lsb is only applicable to dem, error, or scientific products.")
+        if self.unit is not None:
+            parse_units(self.unit)
         if self.product_type == PT.DEM.value and self.vertical_srs is None:
             raise ValueError("Vertical SRS must be specified for DEM product type.")
         if self.product_type == PT.THEMATIC.value and self.mask_nodata is True:
@@ -266,7 +276,7 @@ class OptimizeArguments(BaseArguments):
             if self.decimals is None:
                 self.decimals = oc.default_decimals_for(self.product_type, self.algorithm)
             if self.predictor is None:
-                self.predictor = oc.default_predictor_for(self.product_type)
+                self.predictor = oc.default_predictor_for(self.product_type, self.decimals)
 
         # AREA_OR_POINT is written verbatim into the output's metadata, and the CLI
         # lowercases its choices.  GDAL's own reads are tolerant; consumers doing an
@@ -306,6 +316,62 @@ class OptimizeArguments(BaseArguments):
         if self.product_type == PT.THEMATIC.value:
             self.mask_nodata = False
             self.mask_alpha = False
+
+
+def settle_for_input(args: OptimizeArguments, data_type: Optional[str], area_or_point: Optional[str],
+                     paletted: bool) -> Dict[str, str]:
+    """
+    Settle the options whose value depends on the raster, now that it is open.
+
+    ``_resolve_defaults`` works before that, from the options alone. Both optimize paths call
+    this once per file, on arguments of that file alone. What the caller chose stands, unless
+    the data cannot take it.
+
+    Args:
+        args: The arguments of this file; changed in place.
+        data_type: The raster's data type by GDAL's name, e.g. ``'Float32'``.
+        area_or_point: The input's own ``AREA_OR_POINT``.
+        paletted: Whether the raster has a palette.
+
+    Returns:
+        Where a value comes from, by field, if not from the option or the profile.
+
+    Raises:
+        ProcessingStepFailedError: when a chosen kernel would blend the colors of a palette.
+    """
+    chosen = args.explicit_fields or frozenset()
+    notes: Dict[str, str] = {}
+
+    # PREDICTOR=3 is the TIFF floating-point predictor, and libtiff rejects it on integers.
+    if args.predictor is not None and 'predictor' not in chosen:
+        args.predictor = oc.default_predictor_for(args.product_type or '', args.decimals, data_type)
+    if 'overview_predictor' not in chosen:
+        args.overview_predictor = args.predictor
+    args.predictor, warning = oc.resolve_predictor(args.predictor, data_type)
+    if warning:
+        logger.warning(warning)
+        notes['predictor'] = f'clamped for {data_type} data'
+    args.overview_predictor, overview_warning = oc.resolve_predictor(args.overview_predictor, data_type)
+    if overview_warning:
+        if overview_warning != warning:
+            logger.warning(f"Overview {overview_warning[0].lower()}{overview_warning[1:]}")
+        notes['overview_predictor'] = f'clamped for {data_type} data'
+
+    # A mask on the nodes of an elevation model stays on them.
+    if 'raster_type' not in chosen:
+        args.raster_type = oc.default_raster_type_for(args.product_type or '', area_or_point)
+
+    # GDAL averages the colors of a palette and takes the entry closest to the result, which
+    # can stand for any value.
+    if args.overviews and paletted and args.overview_resampling in oc.INTERPOLATING_RESAMPLING:
+        if 'overview_resampling' in chosen:
+            raise ProcessingStepFailedError(
+                f"--overview-resampling {args.overview_resampling} would blend the colors of the raster's palette, "
+                f"and the overviews would show values that are not there. Use NEAREST or MODE.")
+        args.overview_resampling = 'NEAREST'
+        notes['overview_resampling'] = 'the raster has a palette'
+    return notes
+
 
 @dataclass
 class TestArguments(OptimizeArguments):

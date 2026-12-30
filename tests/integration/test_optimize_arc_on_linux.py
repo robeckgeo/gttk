@@ -19,17 +19,22 @@ entry point asserted substrings of its source. With the tree from
 the rounding scripts, gdaladdo, the final translate -- with the real GDAL.
 """
 
+import logging
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 from osgeo import gdal, osr
 
 import gttk.tools.optimize_compression_arc as oc
+from gttk.utils.band_units import read_units
 from gttk.utils.config_loader import config
 from gttk.utils.script_arguments import OptimizeArguments
 from tests.fixtures.fake_osgeo4w import build_fake_osgeo4w
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
+from tests.integration import test_band_unit, test_error_rasters
+from tests.integration.test_error_rasters import levels, predictors
 from tests.integration.test_raster_type import raster_types, write_mask
 
 pytestmark = [pytest.mark.integration,
@@ -112,7 +117,6 @@ class TestProductHeaderThroughTheTree:
     """The ArcGIS path honours the same product-header rules as the in-process path."""
 
     def test_nodata_survives_rounding_and_the_software_tag_is_kept(self, configured, tmp_path):
-        import numpy as np
         source, out = tmp_path / 'dem.tif', tmp_path / 'dem_cog.tif'
         data = np.full((1, 128, 128), 123.456, np.float32)
         data[0, :8, :] = np.nan
@@ -139,3 +143,154 @@ class TestProductHeaderThroughTheTree:
         embedded = gdal.Open(str(out)).GetMetadataItem('GEO_METADATA')
         assert canonical_xml(embedded) == canonical_xml(record.read_text(encoding='utf-8'))
         assert '\n  <a x="1">\n    <b>t</b>' in embedded
+
+
+def _error(path: Path, values, **given) -> Path:
+    """A 340 x 300 raster, which gets one overview with tiles of 256."""
+    values = np.asarray(values)
+    return test_error_rasters.write_raster(path, np.resize(values, (300, 340)).astype(values.dtype), **given)
+
+
+def _optimize_error(source: Path, out: Path, **overrides) -> int:
+    given = dict(product_type='error', vertical_srs=None, write_pam_xml=False, tile_size=256) | overrides
+    return _optimize(source, out, **given)
+
+
+@pytest.fixture
+def messages(caplog):
+    caplog.set_level(logging.INFO, logger='gttk')
+    return lambda level='WARNING': [record.getMessage() for record in caplog.records if record.levelname == level]
+
+
+class TestUnitsThroughTheTree:
+    """Every output of this path lost its units, the plain GeoTIFF too (tests/integration/test_band_unit.py)."""
+
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    @pytest.mark.parametrize('of_the_input,given,expected', [
+        (('m',), {}, {1: 'm'}), (('',), {'unit': 'm'}, {1: 'm'}), (('m',), {'unit': 'none'}, {}),
+    ], ids=['kept', 'stated', 'removed'])
+    def test_an_error_raster_states_its_unit(self, configured, tmp_path, of_the_input, given, expected, cog):
+        source = test_band_unit.write_raster(tmp_path / 'in.tif', of_the_input)
+        assert _optimize_error(source, tmp_path / 'out.tif', cog=cog, **given) == 0
+        assert test_band_unit.units(tmp_path / 'out.tif') == expected
+
+    def test_each_band_has_its_own(self, configured, tmp_path):
+        source = test_band_unit.write_raster(tmp_path / 'in.tif', ('degree', 'percent'))
+        assert _optimize_error(source, tmp_path / 'out.tif', product_type='scientific') == 0
+        assert test_band_unit.units(tmp_path / 'out.tif') == {1: 'degree', 2: 'percent'}
+
+    def test_a_record_and_a_unit_that_looks_like_code(self, configured, tmp_path):
+        """One script writes both: the unit is a literal in it, the record comes from a file."""
+        unit = 'm" ; import os #{x}'
+        source = test_band_unit.write_raster(tmp_path / 'in.tif')
+        (tmp_path / 'record.xml').write_text('<record><unit>\u00b5m</unit></record>', encoding='utf-8')
+        assert _optimize_error(source, tmp_path / 'out.tif', unit=unit, geo_metadata=tmp_path / 'record.xml') == 0
+        assert read_units(tmp_path / 'out.tif') == [unit]
+        ds = gdal.Open(str(tmp_path / 'out.tif'))
+        assert '<unit>\u00b5m</unit>' in ds.GetMetadataItem('GEO_METADATA')
+        assert float(ds.GetRasterBand(1).GetMetadataItem('STATISTICS_MINIMUM')) == 1.0
+
+    def test_feet_beside_a_frame_in_meters_stop_before_any_work(self, configured, tmp_path):
+        source = test_band_unit.write_raster(tmp_path / 'in.tif', ('ft',))
+        with pytest.raises(RuntimeError, match='--vertical-srs.*--unit'):
+            _optimize(source, tmp_path / 'out.tif', write_pam_xml=False)
+        assert not (tmp_path / 'out.tif').exists()
+
+    def test_the_vertical_frame_of_the_input_names_the_unit_of_its_errors(self, configured, tmp_path):
+        source = test_band_unit.write_raster(tmp_path / 'in.tif', crs='EPSG:32610+6360')
+        assert _optimize_error(source, tmp_path / 'out.tif') == 0
+        assert test_band_unit.units(tmp_path / 'out.tif') == {1: 'US survey foot'}
+
+    def test_a_unit_that_does_not_arrive_fails_the_run(self, configured, tmp_path, monkeypatch):
+        source = test_band_unit.write_raster(tmp_path / 'in.tif', ('m',))
+        monkeypatch.setattr(oc, '_DESCRIBE_SCRIPT', oc._DESCRIBE_SCRIPT.replace('SetUnitType', 'GetMetadataItem'))
+        with pytest.raises(RuntimeError, match='did not arrive'):
+            _optimize_error(source, tmp_path / 'out.tif')
+
+
+class TestErrorRastersThroughTheTree:
+    """The rules of tests/integration/test_error_rasters.py, in the scripts for the other interpreter."""
+
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    @pytest.mark.parametrize('given,predictor', [({}, 1), ({'decimals': 'none'}, 3)], ids=['rounded', 'full precision'])
+    def test_overviews_hold_only_errors_of_the_raster(self, configured, tmp_path, given, predictor, cog):
+        values = np.random.default_rng(1).uniform(0.3, 4, 300 * 340).astype(np.float32)
+        source = _error(tmp_path / 'in.tif', values)
+        assert _optimize_error(source, tmp_path / 'out.tif', cog=cog, **given) == 0
+        raster, overview = levels(tmp_path / 'out.tif')
+        expected = np.round(values.astype(np.float64), 1).astype(np.float32) if not given else values
+        assert np.array_equal(raster.ravel(), expected)
+        assert set(np.unique(overview)) <= set(np.unique(raster))
+        assert predictors(tmp_path / 'out.tif') == {predictor}
+
+    @pytest.mark.parametrize('given,floor,said', [
+        ({}, 0.1, '--decimals 2'), ({'algorithm': 'LERC'}, 0.1, '--max-z-error'),
+        ({'algorithm': 'LERC', 'max_z_error': 0.01}, 0.01, '--max-z-error'),
+        ({'overview_resampling': 'AVERAGE'}, 0.1, '--decimals 2'),
+    ], ids=['rounded', 'LERC', 'LERC 0.01', 'averaged overviews'])
+    def test_no_error_becomes_none(self, configured, tmp_path, messages, given, floor, said):
+        values = np.random.default_rng(2).choice([0, 0.004, 0.2, 0.3], 300 * 340, p=[0.6, 0.2, 0.1, 0.1])
+        source = _error(tmp_path / 'in.tif', values.astype(np.float32))
+        assert _optimize_error(source, tmp_path / 'out.tif', **given) == 0
+        raster, overview = levels(tmp_path / 'out.tif')
+        assert np.array_equal(raster.ravel() > 0, values > 0)
+        # An average of four posts is 0 where all of them are, and at least one step elsewhere.
+        assert overview.min() == 0 and overview[overview > 0].min() >= floor * (1 - 1e-6)
+        message, = [text for text in messages() if 'raised to' in text]
+        assert f'{int((values == 0.004).sum()):,} of {values.size:,}' in message and said in message
+
+    @pytest.mark.parametrize('given', [{}, {'decimals': 'none'}, {'algorithm': 'LERC'}, {'algorithm': 'NONE'}],
+                             ids=['rounded', 'full precision', 'LERC', 'uncompressed'])
+    def test_a_negative_error_fails_the_run(self, configured, tmp_path, given):
+        source = _error(tmp_path / 'in.tif', np.array([0.5] * 101999 + [-32767.1234567]), data_type=gdal.GDT_Float64)
+        with pytest.raises(RuntimeError, match='Negative values: 1 of 102,000, the smallest -32767.1234567.*--nodata'):
+            _optimize_error(source, tmp_path / 'out.tif', **given)
+        assert not (tmp_path / 'out.tif').exists()
+
+    def test_what_nodata_or_a_mask_hides_is_no_error(self, configured, tmp_path):
+        values = np.array([0.5] * 339 + [-9999], np.float32)
+        tagged, masked = _error(tmp_path / 'in.tif', values), _error(tmp_path / 'masked.tif', values)
+        with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'), gdal.OpenEx(str(masked), gdal.OF_UPDATE) as ds:
+            ds.CreateMaskBand(gdal.GMF_PER_DATASET)
+            ds.GetRasterBand(1).GetMaskBand().WriteArray(np.where(ds.ReadAsArray() < 0, 0, 255).astype(np.uint8))
+        for source, given in ((tagged, {'nodata': -9999}), (tagged, {'nodata': -9999, 'mask_nodata': True}), (masked, {})):
+            assert _optimize_error(source, tmp_path / 'out.tif', **given) == 0
+            with gdal.Open(str(tmp_path / 'out.tif')) as ds:
+                hidden = ds.GetRasterBand(1).GetMaskBand().ReadAsArray() == 0
+                assert hidden[:, 339].all() and hidden.sum() == 300
+
+    def test_a_palette_is_not_blended(self, configured, tmp_path):
+        table = gdal.ColorTable()
+        for code in range(256):
+            table.SetColorEntry(code, (code, 255 - code, 80, 255))
+        codes = np.random.default_rng(3).choice(np.array([1, 90, 200], np.uint8), 300 * 340)
+        source = _error(tmp_path / 'in.tif', codes, data_type=gdal.GDT_Byte, unit='decimetre', palette=table)
+        for product_type in ('error', 'scientific'):
+            assert _optimize_error(source, tmp_path / 'out.tif', product_type=product_type) == 0
+            raster, overview = levels(tmp_path / 'out.tif')
+            assert np.array_equal(raster.ravel(), codes) and set(np.unique(overview)) <= {1, 90, 200}
+            with gdal.Open(str(tmp_path / 'out.tif')) as ds:
+                assert ds.GetRasterBand(1).GetColorTable().GetColorEntry(90) == (90, 165, 80, 255)
+        with pytest.raises(RuntimeError, match='NEAREST or MODE'):
+            _optimize_error(source, tmp_path / 'out.tif', overview_resampling='BILINEAR')
+
+
+class TestADirectoryThroughTheTree:
+
+    def test_a_failed_file_is_named_and_the_others_are_finished(self, configured, tmp_path, messages):
+        (tmp_path / 'in').mkdir()
+        for name, last in (('a.tif', 0.5), ('b.tif', -5), ('c.tif', 0.5)):
+            _error(tmp_path / 'in' / name, np.array([0.5] * 101999 + [last], np.float32))
+        assert _optimize_error(tmp_path / 'in', tmp_path / 'out') == 1
+        assert sorted(path.name for path in (tmp_path / 'out').glob('*.tif')) == ['a.tif', 'c.tif']
+        assert any('1 of 3 files failed: b.tif' in text for text in messages('ERROR'))
+
+    def test_what_one_file_decides_does_not_reach_the_next(self, configured, tmp_path):
+        (tmp_path / 'in').mkdir()
+        test_band_unit.write_raster(tmp_path / 'in' / 'a.tif', ('m',), data_type=gdal.GDT_Int16)
+        test_band_unit.write_raster(tmp_path / 'in' / 'b.tif', ('K',))
+        test_band_unit.write_raster(tmp_path / 'in' / 'c.tif')
+        assert _optimize_error(tmp_path / 'in', tmp_path / 'out', product_type='scientific') == 0
+        assert [test_band_unit.units(tmp_path / 'out' / name) for name in ('a.tif', 'b.tif', 'c.tif')] == [
+            {1: 'm'}, {1: 'K'}, {}]
+        assert [predictors(tmp_path / 'out' / name) for name in ('a.tif', 'b.tif', 'c.tif')] == [{2}, {3}, {3}]

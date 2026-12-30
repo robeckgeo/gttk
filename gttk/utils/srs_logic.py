@@ -247,10 +247,10 @@ def get_vertical_srs(ds: gdal.Dataset) -> Optional[osr.SpatialReference]:
     if not srs or not srs.IsCompound():
         return None
 
-    # Attempt to standardize the vertical SRS
+    # Attempt to standardize the vertical SRS. The code may be another authority's: Esri has its own.
     vert_srs = osr.SpatialReference()
-    vert_epsg_str = srs.GetAuthorityCode('COMPD_CS|VERTCS')
-    if vert_epsg_str:
+    vert_epsg_str = srs.GetAuthorityCode('COMPD_CS|VERT_CS')
+    if vert_epsg_str and srs.GetAuthorityName('COMPD_CS|VERT_CS') == 'EPSG':
         vert_srs.ImportFromEPSG(int(vert_epsg_str))
         return vert_srs
 
@@ -368,6 +368,10 @@ def handle_srs_logic(args: OptimizeArguments, input_info: GeoTiffInfo) -> Option
     Returns:
         Optional[osr.SpatialReference]: The target spatial reference system, or None.
     """
+    if args.vertical_srs and args.product_type != 'dem':
+        logger.warning(f"--vertical-srs {args.vertical_srs} is ignored: only '-t dem' takes one, and this is "
+                       f"'-t {args.product_type}'.")
+
     source_srs = input_info.srs
     if not source_srs:
         return None

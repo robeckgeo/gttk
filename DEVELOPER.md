@@ -247,23 +247,27 @@ the formatters that render them.
 
 `gttk optimize` is a multi-step pipeline (`gttk/tools/optimize_compression.py` orchestrates,
 `gttk/utils/preprocessor.py` does the preprocessing). Its intermediate rasters are held in
-GDAL's virtual file system, so nothing is written to disk between the steps -- unless they would
+GDAL's virtual file system, so nothing is written to disk between the steps, unless they would
 not fit in memory. `Workspace.plan_for` sizes them from the input (two copies, uncompressed)
 before the first one is created and writes them beside the output when they exceed half the
 free memory, which for a 91,445 x 53,704 four-band orthophoto is about 36 GB. The output is the
 same either way.
 
 1. **Initial Read & Analysis**: Opens the input file and gathers key metadata (resolution, data type, spatial reference system)
-2. **SRS Handling**: Checks for and parses compound SRS; creates new compound SRS if `--vertical-srs` is provided
+2. **SRS, Units and Settings**: Checks for and parses compound SRS; creates new compound SRS if `--vertical-srs` is provided. `resolve_units` (`gttk/utils/band_units.py`) settles the unit of every band and fails here, before any work, if the unit of an elevation model contradicts its vertical frame. The units are read from the *input*: GDAL answers with the vertical frame's unit where a band has none of its own, and the intermediate has the new frame. `settle_for_input` then decides what depends on the raster (see [below](#where-the-optimize-defaults-live))
 3. **Intermediate Copy**: A tiled, LZW-compressed copy of the input, in memory or beside the output
 4. **Alpha-to-Mask Conversion** (for images): Converts alpha channel to internal mask for better COG compatibility and compression
 5. **NoData**: An invalid or extreme NoData value is remapped (to NaN for float data); `--nodata` remaps; `--mask-nodata` moves NoData into the mask
-6. **Rounding** (for floats): `--decimals` rounds the data strip by strip (a whole number of block rows, about 16 MB at a time), through float64 so that decimals beyond the dtype's precision are a true no-op. Only finite pixels that are not the NoData value are touched: NoData, NaN and infinities keep their exact bits
+6. **Rounding** (for floats): `--decimals` rounds the data strip by strip (a whole number of block rows, about 16 MB at a time), through float64 so that decimals beyond the dtype's precision are a true no-op. Only finite pixels that are not the NoData value are touched: NoData, NaN and infinities keep their exact bits. In an error raster 0 means "no error", so a positive error never goes below `error_floor()`: one step for rounding; for LERC, which itself rounds later, the tolerance, or the next number above it that the data type holds. A negative value there fails the run, whatever the codec, because it is an undeclared NoData value or no standard deviation at all. Both come after the NoData and mask steps, which say what is no value
 7. **Metadata**: The input's metadata items and `TIFFTAG_*` values are carried across; `TIFFTAG_SOFTWARE` is stamped unless `--software-stamp False`; `AREA_OR_POINT` is set for the product type, except that thematic data keep the input's `Point`; a `--geo-metadata` record is pretty-printed losslessly (verified by C14N) and embedded in tag 50909, while a record the input already carries passes through byte for byte
-8. **SRS Assignment**: Writes the resolved SRS as WKT2. This is an assignment, not a warp -- pixels and the geotransform are never touched, so a file's georeferencing cannot shift. GTTK does not reproject; use `gdalwarp` first if you need a different CRS
-9. **Overviews**: For rounded float data with a lossless codec and no mask they are built uncompressed on the intermediate and rounded the same way as the data, then copied into the output; otherwise the COG driver builds them with the stated kernel
-10. **Statistics**: One pass over the intermediate. Its numbers become the `.aux.xml` sidecar; a raster too large for memory is read block by block, so this pass is not free and there is only one of it
-11. **Final Compression and COG Creation**: The processed dataset is passed to the COG driver for compression and writing. The run then checks that the output, and every artifact asked for (the report, the `.aux.xml`), exists; a missing one is a failure and the exit status says so
+8. **SRS Assignment**: Writes the resolved SRS as WKT2. This is an assignment, not a warp: pixels and the geotransform are never touched, so a file's georeferencing cannot shift. GTTK does not reproject; use `gdalwarp` first if you need a different CRS
+9. **Overviews**: For rounded float data with a lossless codec and no mask they are built uncompressed on the intermediate and rounded the same way as the data, then copied into the output; otherwise the COG driver builds them with the stated kernel, and those of a plain GeoTIFF are built once the output is written and closed (GTiff lists its tiles only then: overviews built earlier come out empty)
+10. **Statistics**: One pass over the intermediate, only when `--write-pam-xml` asks for the `.aux.xml` sidecar that its numbers go to; a raster too large for memory is read block by block, so this pass is not free and there is only one of it
+11. **Final Compression and COG Creation**: `_write_cog` puts a virtual file between the intermediate and the COG driver: `gdal.Translate` to VRT with fresh statistics and the resolved SRS, then the units, then `CreateCopy`. The detour is there for the units, because `gdal_translate -stats` drops them (`CopyBandInfo` copies a unit only where it may copy the old statistics too). Everything else comes out as from a single call. A plain GeoTIFF gets its units on the intermediate and is copied from it. The run then checks that the output, and every artifact asked for (the report, the `.aux.xml`), exists, and that every unit arrived in the output itself, with sidecars left out; a missing one is a failure and the exit status says so
+
+`gttk optimize-arc` takes the same steps with GDAL's command-line tools and generated scripts, and calls
+the same functions for the units, the settings and the messages. A generated script plays the part of
+`_write_cog` there: it writes the units, and a `--geo-metadata` record, on the virtual file.
 
 ## Esri CRS Name to EPSG Lookup
 
@@ -301,8 +305,15 @@ That property is what everything else hangs off. `gttk/utils/cli_help.py` expose
 | `--show-defaults` | the resolved settings block, including where each value came from |
 | `toolbox/GTTK_Toolbox.pyt` | pre-filling the ArcGIS dialog in `_reset_all_dependents` |
 
-**When you change a default, change it in `optimize_constants.py` or `_resolve_defaults`
-and nowhere else.** Help text, the epilog table, the ArcGIS dialog and
+Some defaults need the raster: the predictor of an error raster and its fallback on integers, the
+raster type of thematic data, the overview kernel of a raster with a palette. `settle_for_input`, in
+the same module, settles them once the file is open, for both optimize paths and once per file. It
+leaves alone what the caller chose, which `explicit_fields` records before the defaults are filled in.
+A caller that passes a default on as if it were a choice defeats that, so the toolbox hands over its
+pre-filled predictor and overview kernel only when they were changed.
+
+**When you change a default, change it in `optimize_constants.py`, `_resolve_defaults` or
+`settle_for_input` and nowhere else.** Help text, the epilog table, the ArcGIS dialog and
 `--show-defaults` all follow. `tests/unit/test_cli_help.py` pins the epilog table and the
 README's profile table to the resolver, and `tests/unit/test_readme_option_tables.py` pins
 each subcommand's option table in the README to `build_parser()` -- the default column is

@@ -87,6 +87,7 @@
 "Overview Predictor" = "Predictor de las pirámides"
 "Worker Threads" = "Hilos de trabajo"
 "Generate Comparison Report" = "Generar informe de comparación"
+"Unit of the Values" = "Unidad de los valores"
 # Test Compression
 "Source GeoTIFF, Raster Layer, or Folder" = "GeoTIFF, capa ráster o carpeta de origen"
 "Output Excel Report" = "Informe Excel de salida"
@@ -166,6 +167,8 @@
 "Could not validate band count: {error}" = "No se pudo comprobar el número de bandas: {error}"
 "If the input has an alpha band, using JPEG compression without converting it to an internal mask may cause issues. The backend process will validate this." = "Si la entrada tiene una banda alfa, usar compresión JPEG sin convertirla en máscara interna puede causar problemas. El proceso de fondo lo verificará."
 "JPEG compression does not support a preserved alpha band. Re-enable '{mask_alpha}' to convert the alpha to an internal mask, or choose a different algorithm such as JXL or DEFLATE." = "La compresión JPEG no admite conservar la banda alfa. Vuelva a activar '{mask_alpha}' para convertir la banda alfa en máscara interna, o elija otro algoritmo como JXL o DEFLATE."
+"The unit '{unit}' has an empty entry. Use 'none' for a band without a unit." = "La unidad '{unit}' tiene una entrada vacía. Use 'none' para una banda sin unidad."
+"Some files could not be optimized. The messages above name them." = "No se pudieron optimizar algunos archivos. Los mensajes anteriores indican cuáles."
 "Tool completed successfully." = "La herramienta terminó correctamente."
 "Added {name} to the map." = "Se agregó {name} al mapa."
 "No active map found to add the output raster." = "No se encontró un mapa activo al que agregar el ráster de salida."

@@ -105,7 +105,10 @@ Convierte un GeoTIFF —o todos los de una carpeta— en un COG comprimido y val
    Puede cambiar cualquier valor.
 3. Para un MDE es obligatorio el **Nombre del SRS vertical** (p. ej., NAVD88, EGM2008,
    CGVD2013): con él se escribe el sistema de coordenadas compuesto.
-4. Ejecute. Al terminar, la herramienta valida que la salida sea un COG correcto, genera un
+4. La salida conserva la unidad de la entrada. Si falta, sobre todo en un modelo de error,
+   escríbala en **Unidad de los valores** (p. ej., m): sin ella, nada en el archivo dice qué son
+   sus números. Los valores no se convierten.
+5. Ejecute. Al terminar, la herramienta valida que la salida sea un COG correcto, genera un
    **informe de comparación** antes/después y, si lo desea, agrega el resultado al mapa.
 
 El grupo **Pirámides y rendimiento** contiene las opciones avanzadas: remuestreo, compresión
@@ -190,7 +193,7 @@ elegir cada tipo de producto (los mismos que usa `gttk optimize -t TIPO` sin má
 | Tipo (`-t`) | Algoritmo | Predictor | Decimales | Error Z máx. (LERC) * | Enmascarar NoData | Banda alfa a máscara | Remuestreo de pirámides | Tipo de ráster † |
 |---|---|---|---|---|---|---|---|---|
 | `dem` (Modelo digital de elevación) | DEFLATE | 2 | 2 | 0.01 | No | Sí | BILINEAR | PixelIsPoint |
-| `error` (Modelo de error) | DEFLATE | 2 | 1 | 0.1 | No | Sí | BILINEAR | PixelIsPoint |
+| `error` (Modelo de error) | DEFLATE | 1 | 1 | 0.1 | No | Sí | NEAREST | PixelIsPoint |
 | `scientific` (Datos científicos) | DEFLATE | 3 | ninguno | 0 | No | Sí | BILINEAR | PixelIsPoint |
 | `image` (Ortoimagen o mapa base) | JPEG | - | - | n/a | Sí | Sí | NEAREST | PixelIsArea |
 | `thematic` (Datos temáticos) | DEFLATE | 1 | - | 0 | No | No | NEAREST | PixelIsArea |
@@ -207,7 +210,8 @@ Otros valores dependen del códec y no del tipo de producto: el predictor y los 
 se aplican a LZW, DEFLATE y ZSTD; la calidad (`90`) solo a JPEG y JXL; el nivel es `6` para
 DEFLATE y `9` para ZSTD. El predictor 3 (punto flotante) pasa a 2 en datos enteros. Las
 pirámides heredan el algoritmo y el predictor de la imagen principal salvo que se indique lo
-contrario.
+contrario. Un ráster con paleta recibe pirámides NEAREST sea cual sea su tipo, y un modelo de
+error sin redondear (`-d none`), el predictor 3.
 
 ## Buenas prácticas de compresión
 
@@ -235,12 +239,17 @@ Un resumen de las recomendaciones de la [guía completa](README.md#user-recommen
 - **Datos temáticos (cobertura del suelo, clases):** DEFLATE o ZSTD con predictor 1 y
   pirámides NEAREST (o MODE). Nunca un remuestreo que promedie: la media de las clases 2 y 4
   es la clase 3, que no existía en los datos.
+- **Modelos de error:** DEFLATE o ZSTD sin predictor (1) y pirámides NEAREST. Un promedio de
+  errores no es el error de ningún punto: inventa valores en los bordes y rebaja los más altos.
+  Si necesita un resumen, RMS es el promedio adecuado para los errores.
 
 **Redondeo.** Redondear los datos de punto flotante a una precisión razonable elimina la
 pseudoprecisión y mejora mucho la compresión: 2 decimales (1 cm) para un MDE, 1 decimal
 (10 cm) para un modelo de error, sin redondeo para datos científicos. Un Float32 solo
 conserva unos 7 dígitos significativos, así que pedir más decimales de los que el tipo de
-dato puede representar no aporta nada.
+dato puede representar no aporta nada. En un modelo de error, 0 significa "sin error": los
+errores positivos que se redondearían a 0 toman el valor del paso más pequeño (0.1 con un
+decimal), y un valor negativo detiene la ejecución, porque suele ser un NoData sin declarar.
 
 **COG y pirámides.** GTTK crea COG con teselas de 512 píxeles y pirámides internas de forma
 predeterminada; use 256 para mapas web y 1024 para imágenes muy grandes. Las pirámides heredan

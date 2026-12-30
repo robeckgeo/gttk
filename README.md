@@ -159,6 +159,7 @@ Compression reports provide side-by-side comparison of baseline (input) and comp
 - File size reduction metrics
 - Compression algorithm and settings comparison
 - Data integrity validation (min/max/mean comparison)
+- The unit of the values in both files, when either states one
 - COG validation comparison
 - Metadata changes summary
 - Performance implications
@@ -227,6 +228,7 @@ This powerful tool combines multiple optimization techniques into a single, stre
 - **Custom vertical datum support** (EPSG codes, names, or WKT strings)
 - **PixelIsPoint vs PixelIsArea** automatic assignment by product type with override option; masks of an elevation model stay on its posts
 - **Metadata preservation and enhancement** including external XML embedding
+- **Units that stay with their values**: every band keeps the unit of the input or gets the one stated with `--unit`, and the output is checked for it
 - **GeoTIFF v1.1 compliance** with WKT2 spatial reference encoding
 - **Esri compatibility**: Automatic EPSG code lookup for non-standard CRS
 - **Statistics calculation** with optional PAM .aux.xml generation
@@ -241,7 +243,8 @@ This powerful tool combines multiple optimization techniques into a single, stre
 | `--product-type` | `-t` | str | Yes | - | Type of GeoTIFF product (`dem`, `image`, `error`, `scientific`, `thematic`) |
 | `--raster-type` | `-r` | str | No | Profile | Override raster type (`point` for PixelIsPoint, `area` for PixelIsArea) |
 | `--algorithm` | `-a` | str | No | Profile | Compression algorithm (`JPEG`, `JXL`, `LZW`, `DEFLATE`, `ZSTD`, `LERC`, `NONE`) |
-| `--vertical-srs` | `-s` | str | Varies | - | Vertical SRS for elevation products (required for `dem` type) |
+| `--vertical-srs` | `-s` | str | Varies | - | Vertical SRS for elevation products: required for `dem`, ignored for every other type |
+| `--unit` | `-u` | str | No | inherited from the input file | Unit of the values, e.g. `m`: one for all bands, or a comma-separated list with one for each (`none` states no unit). It is stated as given, and no value is converted; see [Units of the Values](#units-of-the-values) |
 | `--nodata` | `-n` | float | No | inherited from the input file | NoData value, for any product type; `nan` selects NaN |
 | `--decimals` | `-d` | int or `none` | No | Profile | Decimal places to round DEM/error/scientific data, or `none` (also `off`, `keep`) to keep full precision |
 | `--predictor` | `-p` | int | No | Profile | Predictor for LZW/DEFLATE/ZSTD compression (1, 2, or 3) |
@@ -276,7 +279,7 @@ omit the flag. These are those values — exactly what a bare
 | `-t` | `-a` | `-p` | `-d` | `-z` * | `--mask-nodata` | `--mask-alpha` | `--overview-resampling` | `--raster-type` † |
 |---|---|---|---|---|---|---|---|---|
 | `dem` | DEFLATE | 2 | 2 | 0.01 | False | True | BILINEAR | Point |
-| `error` | DEFLATE | 2 | 1 | 0.1 | False | True | BILINEAR | Point |
+| `error` | DEFLATE | 1 | 1 | 0.1 | False | True | NEAREST | Point |
 | `scientific` | DEFLATE | 3 | none | 0 | False | True | BILINEAR | Point |
 | `image` | JPEG | - | - | n/a | True | True | NEAREST | Area |
 | `thematic` | DEFLATE | 1 | - | 0 | False | False | NEAREST | Area |
@@ -292,7 +295,9 @@ Some defaults follow the codec rather than the product type: `-p` and `-d` apply
 LZW/DEFLATE/ZSTD only, `-q` (`90`) to JPEG/JXL only, and `-l` is `6` for DEFLATE and
 `9` for ZSTD. `-p 3` is the floating-point predictor and falls back to `2` on integer
 data. `--overview-compress` and `--overview-predictor` inherit `--algorithm` and
-`--predictor`.
+`--predictor`. Two defaults follow the raster: an `error` raster of floats that is not
+rounded (`-d none`) gets `-p 3`, and a raster with a palette gets `NEAREST` overviews
+whatever its type.
 
 The same table is printed at the end of `gttk optimize --help`. To see every resolved
 value for one product type, with a note of where each one came from:
@@ -314,6 +319,9 @@ gttk optimize -i ortho.tif -o ortho_compressed.tif -t image -a JPEG -q 90
 
 # Compress a thematic raster with DEFLATE
 gttk optimize -i landcover.tif -o landcover_cog.tif -t thematic -a DEFLATE --nodata 0
+
+# Compress an error raster (the standard deviation of the height at each post) and state its unit
+gttk optimize -i dem_error.tif -o dem_error_cog.tif -t error --unit m
 
 # High-precision compression with LERC (1 cm max error for elevation in meters)
 gttk optimize -i scientific.tif -o scientific_lerc.tif -t scientific -a LERC \
@@ -743,22 +751,31 @@ Every `gttk optimize` option applies, with the same defaults; `optimize-arc` add
 
 When using `gttk optimize-arc`, all GDAL commands are logged before they run. This is the
 log of `gttk optimize-arc -i dem.tif -o dem_cog.tif -t dem -s EPSG:5703` on a Float32 DEM
-with NoData; the two `python` steps run the generated rounding scripts, and the compound
-CRS passed to `-a_srs` on the last command is abbreviated here:
+with NoData; the compound CRS passed to `-a_srs` is abbreviated here. The three `python`
+steps run generated scripts. The first two round the values and the overviews. The third
+states the units of the bands, and embeds a `--geo-metadata` record if there is one, in the
+virtual file that the output is written from: `gdal_translate -stats` would drop the units.
+The last command reads back which units arrived:
 
 ```text
-GDAL commands staged. Total commands: 5
+GDAL commands staged. Total commands: 8
 ---------------------------------------
 
-> gdal_translate --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT -of GTiff -co TILED=YES -co BIGTIFF=YES -mo AREA_OR_POINT=Area -mo TIFFTAG_SOFTWARE=GeoTIFF ToolKit v0.10.0 -mo AREA_OR_POINT=Point -b 1 -a_nodata -9999.0 dem.tif /tmp/gttk_nsov46hn/preprocessed.tif
+> gdal_translate --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT -of GTiff -co TILED=YES -co BIGTIFF=YES -mo AREA_OR_POINT=Area -mo TIFFTAG_SOFTWARE=GeoTIFF ToolKit v0.13.0 -mo AREA_OR_POINT=Point -b 1 -a_nodata -9999.0 dem.tif /tmp/gttk_otfb47w6/preprocessed.tif
 
-> python /tmp/gttk_nsov46hn/round_data.py /tmp/gttk_nsov46hn/preprocessed.tif
+> python /tmp/gttk_otfb47w6/round_data.py /tmp/gttk_otfb47w6/preprocessed.tif
 
-> gdaladdo -r BILINEAR -ro --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT --config COMPRESS_OVERVIEW NONE --config TILED YES --config BLOCKXSIZE 512 --config BLOCKYSIZE 512 /tmp/gttk_nsov46hn/preprocessed.tif 2
+> gdaladdo -r BILINEAR -ro --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT --config COMPRESS_OVERVIEW NONE --config TILED YES --config BLOCKXSIZE 512 --config BLOCKYSIZE 512 /tmp/gttk_otfb47w6/preprocessed.tif 2
 
-> python /tmp/gttk_nsov46hn/round_overviews.py /tmp/gttk_nsov46hn/preprocessed.tif
+> python /tmp/gttk_otfb47w6/round_overviews.py /tmp/gttk_otfb47w6/preprocessed.tif
 
-> gdal_translate --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT -of COG -mo AREA_OR_POINT=Point -co GEOTIFF_VERSION=1.1 -co BIGTIFF=IF_SAFER -co NUM_THREADS=ALL_CPUS -co COMPRESS=DEFLATE -co BLOCKSIZE=512 -co OVERVIEWS=FORCE_USE_EXISTING -co OVERVIEW_COMPRESS=DEFLATE -co OVERVIEW_PREDICTOR=2 -co PREDICTOR=2 -co LEVEL=6 -stats -a_nodata -9999.0 -a_srs COMPOUNDCRS["WGS 84 / UTM zone 10N + NAVD88 height",PROJCRS["WGS 84 / UTM zone 10N",...],VERTCRS["NAVD88 height",...]] /tmp/gttk_nsov46hn/preprocessed.tif dem_cog.tif
+> gdal_translate --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT -of VRT -mo AREA_OR_POINT=Point -stats -a_nodata -9999.0 -a_srs COMPOUNDCRS["WGS 84 / UTM zone 10N + NAVD88 height",PROJCRS["WGS 84 / UTM zone 10N",...],VERTCRS["NAVD88 height",...]] /tmp/gttk_otfb47w6/preprocessed.tif /tmp/gttk_otfb47w6/output.vrt
+
+> python /tmp/gttk_otfb47w6/describe_output.py /tmp/gttk_otfb47w6/output.vrt
+
+> gdal_translate --config OSR_WKT_FORMAT WKT2_2019 --config GTIFF_WRITE_SRS_WKT2 YES --config GTIFF_SRS_SOURCE WKT -of COG -co GEOTIFF_VERSION=1.1 -co BIGTIFF=IF_SAFER -co NUM_THREADS=ALL_CPUS -co COMPRESS=DEFLATE -co BLOCKSIZE=512 -co OVERVIEWS=FORCE_USE_EXISTING -co OVERVIEW_COMPRESS=DEFLATE -co OVERVIEW_PREDICTOR=2 -co PREDICTOR=2 -co LEVEL=6 /tmp/gttk_otfb47w6/output.vrt dem_cog.tif
+
+> gdalinfo --config GDAL_PAM_ENABLED NO -json -nomd -norat -noct dem_cog.tif
 
 ---------------------------------------
 ```
@@ -872,29 +889,49 @@ gttk optimize -i classes.tif -o classes_lerc.tif -t thematic -a LERC
   interpolating overview kernel invents them. LERC is not offered for `image`, where its
   block bit-packing buys little on 8-bit RGB and its lossy mode is beaten by JPEG/JXL at
   every quality.
+- **Error rasters**: LERC stores the values of a small block in steps of twice the tolerance,
+  counted from the smallest value in the block. The default of `0.1` therefore means steps of
+  0.2, twice as coarse as `--decimals 1`. Small errors would suffer most and could become 0,
+  "no error", so GTTK raises positive errors below the tolerance to it first and says how many.
+  None becomes 0, but larger ones can still come out up to 0.1 smaller. Where that matters,
+  choose a smaller `--max-z-error`; at `0.05` LERC takes about as much space as DEFLATE.
 - **⚠️ Warning**: See section below regarding hydro-conditioned DEMs
 
 #### Predictor Optimization (LZW, DEFLATE, ZSTD)
 
 GTTK automatically selects optimal predictors, but you can override:
 
-- **Predictor 1 (None)**: Data compressed as-is. Generally suboptimal for most geospatial data, with the exception of thematic data.
-- **Predictor 2 (Horizontal Differencing)**: Highly effective for integer data and smooth or rounded floating-point data. GTTK's default for DEM and Error Models with rounding to 1 or 2 decimals.
-- **Predictor 3 (Floating-Point)**: Designed for floating-point data. Best for unrounded floating-point data with high variability (noise).
+- **Predictor 1 (None)**: Data compressed as-is. Generally suboptimal for most geospatial data, but right where neighbors differ by noise and not by a slope: class codes, and errors rounded to a few steps. GTTK's default for thematic data and Error Models.
+- **Predictor 2 (Horizontal Differencing)**: Highly effective for integer data and smooth or rounded floating-point data. GTTK's default for DEMs, with rounding to 2 decimals.
+- **Predictor 3 (Floating-Point)**: Designed for floating-point data. Best for unrounded floating-point data with high variability (noise). GTTK's default for scientific data, and for Error Models that are not rounded (`--decimals none`).
 
 **Recommendation**: Use `gttk test` to compare Predictor 2 vs. 3 for your specific floating-point datasets.
 
-#### Overview Resampling (and why categorical data needs `NEAREST`)
+#### Overview Resampling (and why categorical data and errors need `NEAREST`)
 
-Overviews are generated by resampling, and most kernels *blend* neighbouring pixels. That is right
+Overviews are generated by resampling, and most kernels *blend* neighboring pixels. That is right
 for a continuous surface and wrong for a categorical one: averaging class code `2` with class code
 `4` produces `3`, a code that means something entirely different and was never in the data. On a
 land-cover raster you get invented classes; on a provenance mask you get invented sources.
 
-GTTK picks the kernel from `--product-type` — `NEAREST` for `thematic` and `image`, `BILINEAR` for
-`dem`, `error` and `scientific` — and refuses an interpolating kernel on a `thematic` product. This
-matters because GDAL's COG driver defaults to `CUBIC` for any band without a colour table, so the
-safe choice has to be stated rather than assumed:
+An *error raster* looks continuous, but a blend of its values is the error of no post:
+
+- Ground that was filled from another source often has one constant error, say 4 m, next to errors
+  of 0.5 m. A blended overview makes up errors of 2 and 3 m all along the edge.
+- The largest errors shrink. In a test raster the 99th percentile was 4.0 m, and 3.1 m in the third
+  `BILINEAR` overview. With `NEAREST` it stays 4.0 m.
+- Zero can mean "no error", and integers can point into a table. Neither may be averaged.
+- The mean of standard deviations is not even the right average: errors combine as variances. For a
+  summary instead of a sample, `--overview-resampling RMS` is the average that fits errors.
+
+In a *raster with a palette*, GDAL averages the colors and takes the entry closest to the result,
+which can stand for any value.
+
+GTTK picks the kernel from `--product-type` – `NEAREST` for `thematic`, `image` and `error`,
+`BILINEAR` for `dem` and `scientific` – and builds the overviews of a raster with a palette with
+`NEAREST` whatever its type. It refuses an interpolating kernel for `thematic` products and for
+palettes. This matters because GDAL's COG driver defaults to `CUBIC` for any band without a color
+table, so the safe choice has to be stated rather than assumed:
 
 ```bash
 # Categorical: class codes are preserved exactly at every pyramid level
@@ -907,13 +944,39 @@ gttk optimize -i landcover.tif -o landcover_cog.tif -t thematic -a ZSTD --overvi
 Overviews also inherit `--algorithm` unless `--overview-compress` says otherwise; without that the
 COG driver would write LZW pyramids inside a ZSTD file.
 
+#### Units of the Values
+
+A raster of heights, errors or slopes should say by itself what its numbers are. GTTK keeps the unit
+of every band and checks that it arrived in the output. `--unit` states one where the input has none,
+or a wrong one:
+
+```bash
+# The standard deviations of heights, in meters
+gttk optimize -i dem_error.tif -o dem_error_cog.tif -t error --unit m
+
+# Two bands with a unit each
+gttk optimize -i slope.tif -o slope_cog.tif -t scientific --unit degree,percent
+```
+
+- **`--unit` is a statement, not a conversion.** No value changes.
+- **An elevation model** counts its heights in the unit of its vertical frame. A unit that contradicts
+  it, such as `ft` with NAVD88 height in meters, fails the run before any work is done: either
+  `--vertical-srs` names another frame, or `--unit` the right unit. International and US survey feet
+  are 2 parts per million apart, which only gives a warning.
+- **A unit that only the vertical frame has** is written into `error` rasters, because their numbers
+  are errors of those heights. For other types it would call a slope or a class code meters, so it is
+  left out, and the log says so.
+- **An error raster without a unit** gets a warning.
+
 #### Batch Runs
 
-Two options matter when scripting over many files:
+Three options matter when scripting over many files:
 
 - `--report False` skips report generation. Each report costs two full metadata passes, a complete
   COG validation of both files and a histogram render, which is worth it for one file and
   prohibitive for thousands.
+- `--write-pam-xml False` skips the `.aux.xml` sidecar and the pass over the raster that computes its
+  statistics. The statistics that GDAL writes into a COG stay.
 - `--num-threads N` caps the compression threads per file. The default `ALL_CPUS` is right for a
   single run and oversubscribes badly when you run several `gttk` processes in parallel.
 
@@ -923,10 +986,13 @@ Directory input never auto-opens reports, whatever `--open-report` says.
 
 `gttk optimize` (and `python -m gttk optimize`) exits 0 only when everything asked for was
 produced. It exits 1 when the output could not be written, when a requested report or
-`.aux.xml` was not, when an overview could not be rounded, or when a `--geo-metadata`
-record could not be embedded; a directory run finishes every file first and then exits 1 if
-any of them failed, naming them in the log. Argument errors exit 2. `-g True` with no sidecar
-to find is not an error, and neither is a report that could not be opened.
+`.aux.xml` was not, when an overview could not be rounded, when the unit of a band did not
+arrive in the output, or when a `--geo-metadata` record could not be embedded. It also exits 1,
+and writes no output, when the unit of an elevation model contradicts its vertical frame, when
+an error raster holds negative values, or when `--overview-resampling` would blend the colors of
+a palette. A directory run finishes every file first and then exits 1 if any of them failed,
+naming them in the log; `gttk optimize-arc` does the same. Argument errors exit 2. `-g True`
+with no sidecar to find is not an error, and neither is a report that could not be opened.
 
 #### Running GTTK in Parallel
 
@@ -949,7 +1015,7 @@ and preserve the source values exactly:
 gttk optimize -i input.tif -o output.tif -t dem -a ZSTD -s EPSG:5703 --decimals=2 --predictor=2
 
 # Round error model more aggressively (1 decimal = 10 cm precision)
-gttk optimize -i error.tif -o error_compressed.tif -t error -a DEFLATE --decimals=1 --predictor=2
+gttk optimize -i error.tif -o error_compressed.tif -t error -a DEFLATE --decimals=1
 
 # Keep full precision -- no rounding (the default for the `scientific` type)
 gttk optimize -i data.tif -o data_compressed.tif -t scientific -a ZSTD --decimals=none
@@ -969,6 +1035,18 @@ gttk optimize -i data.tif -o data_compressed.tif -t scientific -a ZSTD --decimal
 - Scientific data: `none` — keep full precision (default)
 - Bathymetry: Match the precision of your sonar equipment
 - Document rounding or decimal precision in metadata (GTTK does this automatically)
+
+**Error rasters: no error gets lost.** In an error raster 0 means "no error", so rounding must not
+make it up. For `-t error`, GTTK handles the values accordingly, in the raster and in its overviews:
+
+- A positive error that would round to 0 becomes the smallest step instead, 0.1 at one decimal. A
+  warning gives their number and share. Zeros of the input stay 0. If many errors are affected, they
+  are finer than the step, and one more decimal keeps them apart.
+- `--decimals 2` is also right for a raster that marks an area, such as water, with a constant like
+  0.11 m. Values in steps of 0.1 m stay as they are.
+- A negative value fails the run, because a standard deviation cannot be negative. The usual cause is
+  a NoData value that the file does not declare; `--nodata` names it. Signed differences are
+  `-t scientific`.
 
 > **Float32 precision caveat:** a 32-bit float holds only ~7 significant digits, so at elevation
 > magnitudes it can resolve roughly 3–5 decimal places (fewer at higher elevations). Requesting more

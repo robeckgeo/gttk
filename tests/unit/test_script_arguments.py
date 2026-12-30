@@ -27,8 +27,10 @@ import weakref
 import pytest
 from osgeo import gdal
 
+import gttk.utils.optimize_constants as oc
 import gttk.utils.script_arguments as sa
-from gttk.utils.script_arguments import OptimizeArguments
+from gttk.utils.exceptions import ProcessingStepFailedError
+from gttk.utils.script_arguments import OptimizeArguments, settle_for_input
 from tests.fixtures.mock_geotiff_factory import MockGeoTIFF
 
 pytestmark = pytest.mark.unit
@@ -105,3 +107,52 @@ class TestSingleBandGuard:
         del spy
         gc.collect()
         assert released == [True]
+
+
+class TestSettleForInput:
+    """Defaults that depend on the raster, settled once it is open -- the same way for both optimize paths."""
+
+    @staticmethod
+    def settle(product_type, data_type='Float32', area_or_point=None, paletted=False, **given):
+        args = _args(product_type=product_type, **given)
+        return args, settle_for_input(args, data_type, area_or_point, paletted)
+
+    @pytest.mark.parametrize('given,data_type,expected', [
+        ({}, 'Float32', (1, 1)), ({'decimals': 'none'}, 'Float32', (3, 3)), ({'decimals': 'none'}, 'Byte', (1, 1)),
+        ({'predictor': 2}, 'Float32', (2, 2)), ({'predictor': 2, 'decimals': 'none'}, 'Float32', (2, 2)),
+        ({'overview_predictor': 2}, 'Float32', (1, 2)), ({'overview_predictor': 1, 'decimals': 'none'}, 'Float32', (3, 1)),
+        ({'algorithm': 'LERC'}, 'Float32', (None, None)),
+    ])
+    def test_the_predictor_of_an_error_raster(self, given, data_type, expected):
+        args, _ = self.settle('error', data_type, **given)
+        assert (args.predictor, args.overview_predictor) == expected
+
+    def test_a_predictor_the_data_cannot_take_is_clamped_and_noted(self, caplog):
+        args, notes = self.settle('scientific', 'Int16')
+        assert (args.predictor, args.overview_predictor) == (2, 2)
+        assert notes == dict.fromkeys(('predictor', 'overview_predictor'), 'clamped for Int16 data')
+        assert [record.levelname for record in caplog.records] == ['WARNING']
+
+    @pytest.mark.parametrize('product_type,given,expected', [
+        ('thematic', None, 'Point'), ('thematic', 'area', 'Area'), ('image', None, 'Area'), ('error', None, 'Point'),
+    ])
+    def test_the_raster_type(self, product_type, given, expected):
+        assert self.settle(product_type, area_or_point='Point', raster_type=given)[0].raster_type == expected
+
+    @pytest.mark.parametrize('product_type', ['dem', 'error', 'image', 'scientific', 'thematic'])
+    def test_a_palette_never_gets_a_kernel_that_blends_by_default(self, product_type):
+        args, notes = self.settle(product_type, 'Byte', paletted=True)
+        assert args.overview_resampling == 'NEAREST'
+        assert ('palette' in notes.get('overview_resampling', '')) == (product_type in ('dem', 'scientific'))
+
+    @pytest.mark.parametrize('kernel', sorted(oc.INTERPOLATING_RESAMPLING))
+    def test_a_chosen_kernel_that_blends_is_refused(self, kernel):
+        with pytest.raises(ProcessingStepFailedError, match=f'{kernel}.*palette.*NEAREST or MODE'):
+            self.settle('scientific', 'Byte', paletted=True, overview_resampling=kernel)
+        self.settle('scientific', 'Byte', paletted=True, overview_resampling=kernel, overviews=False)
+        assert self.settle('scientific', 'Byte', overview_resampling=kernel)[0].overview_resampling == kernel
+
+    @pytest.mark.parametrize('kernel', ['NEAREST', 'MODE'])
+    def test_a_chosen_kernel_that_picks_a_value_stands(self, kernel):
+        args, notes = self.settle('dem', 'Byte', paletted=True, overview_resampling=kernel)
+        assert args.overview_resampling == kernel and notes == {}

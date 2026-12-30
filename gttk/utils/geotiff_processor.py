@@ -1402,6 +1402,27 @@ def is_nodata_valid(nodata: float, dtype: str) -> bool:
     # Unknown type, assume valid
     return True
 
+def nodata_as_held(nodata: float, data_type: Optional[str]) -> float:
+    """
+    A NoData value as a band of this type holds it.
+
+    A Float32 band has no -99999.123; its pixels hold -99999.125. The tag of a file can still
+    name the first. GDAL (3.11.4 to 3.13.4, at least) then fails to close a file that it has
+    just written and built overviews in, and loses all but one of them. A value beyond the range
+    of the type is returned as it is.
+
+    Example:
+        >>> nodata_as_held(-99999.123, 'Float32'), nodata_as_held(-99999.123, 'Float64')
+        (-99999.125, -99999.123)
+        >>> nodata_as_held(-9999.0, 'Float32'), nodata_as_held(-9999.0, 'Int16')
+        (-9999.0, -9999.0)
+    """
+    if data_type not in ('Float16', 'Float32'):
+        return float(nodata)
+    with np.errstate(over='ignore'):
+        held = float(np.dtype(data_type.lower()).type(nodata))
+    return float(nodata) if np.isinf(held) else held
+
 def nodata_mask(array: np.ndarray, nodata: Optional[float]) -> np.ndarray:
     """
     Where ``array`` holds ``nodata``, compared at the array's own precision.

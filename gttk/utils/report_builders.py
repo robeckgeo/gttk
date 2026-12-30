@@ -65,6 +65,7 @@ from gttk.utils.geotiff_processor import (
     estimate_image_quality,
     get_transparency_str,
 )
+from gttk.utils.band_units import NO_UNIT, describe_units, read_units
 from gttk.utils.statistics import generate_histogram_base64
 from gttk.utils.markdown_formatter import format_value
 from gttk.utils.metadata_extractor import MetadataExtractor, PREDICTOR_ABBREV_MAP
@@ -667,6 +668,10 @@ class ComparisonReportBuilder(ReportBuilder):
             is_comparison_cog_str += "*"
             cog_creation_failed = True
 
+        # What each file states by itself: a sidecar would hide that the unit is missing.
+        base_unit, comp_unit = [describe_units(read_units(path)) for path in (base_path, comp_path)]
+        has_unit = (base_unit, comp_unit) != (NO_UNIT, NO_UNIT)
+
         # Determine which conditional columns to include
         has_quality = any(c in ['JPEG', 'YCbCr JPEG', 'JXL'] for c in [comp_compression, base_compression])
         has_decimals = 'Float' in str(comp_info.data_type)
@@ -705,6 +710,7 @@ class ComparisonReportBuilder(ReportBuilder):
             algorithm=base_compression,
             bands=base_info.bands,
             transparency=get_transparency_str(base_info),
+            unit=('-' if base_unit == NO_UNIT else base_unit) if has_unit else None,
             quality=base_quality,
             decimals=base_decimals if has_decimals else None,
             predictor=base_predictor,
@@ -751,6 +757,7 @@ class ComparisonReportBuilder(ReportBuilder):
             algorithm=comp_compression,
             bands=comp_info.bands,
             transparency=get_transparency_str(comp_info),
+            unit=('-' if comp_unit == NO_UNIT else comp_unit) if has_unit else None,
             quality=comp_quality,
             decimals=comp_decimals if has_decimals else None,
             predictor=comp_predictor,

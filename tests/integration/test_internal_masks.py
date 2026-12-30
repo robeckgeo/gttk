@@ -15,6 +15,9 @@ A COG is written by ``gdal.Translate``, which reads the intermediate file throug
 own. GDAL holds the last tile of an internal mask back until that file is closed, and it was still
 open. So the lower right corner of the output, up to 256 x 256 pixels, was transparent, whatever it
 held. The other tests only asked whether the output had a mask.
+
+The overviews of a plain GeoTIFF are built from the output, by a handle that opens it once more. GDAL
+lists the tiles of a new file when it closes it, and it was still open. So every overview was zero.
 """
 
 import numpy as np
@@ -78,6 +81,55 @@ def test_the_output_shows_what_the_input_shows(tmp_path, hidden_by, size, cog):
     output = optimize(source, tmp_path / 'out.tif', cog=cog)
     assert np.array_equal(shown_in(output), shown_in(source))
     assert np.array_equal(gdal.Open(str(output)).ReadAsArray(), gdal.Open(str(source)).ReadAsArray()[:3])
+
+
+@pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+@pytest.mark.parametrize('product_type,given', [
+    ('image', {}), ('thematic', {}), ('scientific', {'overview_resampling': 'NEAREST'}),
+    ('dem', {'overview_resampling': 'NEAREST', 'vertical_srs': 'EPSG:5703', 'decimals': 'none'}),
+])
+def test_the_overviews_show_the_pixels_of_the_raster(tmp_path, product_type, given, cog):
+    source = tmp_path / 'in.tif'
+    bands = 3 if product_type in ('image', 'scientific') else 1
+    gdal.Translate(str(source), str(write_raster(tmp_path / 'three.tif', SIX_TILES, 'mask')),
+                   bandList=list(range(1, bands + 1)))
+    output = optimize(source, tmp_path / 'out.tif', product_type=product_type, cog=cog, tile_size=256, **given)
+    ds = gdal.Open(str(output))
+    band = ds.GetRasterBand(1)
+    assert band.GetOverviewCount() >= 1
+    raster, overview = band.ReadAsArray(), band.GetOverview(0).ReadAsArray()
+    beneath = np.stack([raster[i::2, j::2] for i in (0, 1) for j in (0, 1)])
+    shown = band.GetOverview(0).GetMaskBand().ReadAsArray() > 0
+    assert shown.any() and (beneath == overview)[:, shown].any(axis=0).all()
+
+
+@pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+@pytest.mark.parametrize('given', [{'decimals': 2}, {'decimals': 'none'}, {'algorithm': 'LERC'}],
+                         ids=['rounded', 'full precision', 'LERC'])
+@pytest.mark.parametrize('nodata,tagged', [(-99999.123, True), (-99999.123, False), (-9999.0, True)])
+def test_every_overview_arrives_whatever_the_nodata_value(tmp_path, nodata, tagged, given, cog):
+    """Float32 has no -99999.123. With that in the tag, GDAL could not close the intermediate after building
+    its overviews, Python dropped the error, and a rounded COG came out with the first of three."""
+    values = np.random.default_rng(4).uniform(100, 200, (1104, 1296)).astype(np.float32)
+    values[:300, :300] = nodata
+    ds = gdal.GetDriverByName('MEM').Create('', 1296, 1104, 1, gdal.GDT_Float32)
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(32610)
+    ds.SetSpatialRef(srs)
+    ds.SetGeoTransform((500000, 1, 0, 4000000, 0, -1))
+    ds.GetRasterBand(1).WriteArray(values)
+    if tagged:
+        ds.GetRasterBand(1).SetNoDataValue(nodata)
+    gdal.GetDriverByName('GTiff').CreateCopy(str(tmp_path / 'in.tif'), ds)     # Create would round the tag
+    output = optimize(tmp_path / 'in.tif', tmp_path / 'out.tif', product_type='dem', vertical_srs='EPSG:5703', cog=cog,
+                      tile_size=256, **({'algorithm': 'DEFLATE'} | given), **({} if tagged else {'nodata': nodata}))
+    ds = gdal.Open(str(output))
+    band = ds.GetRasterBand(1)
+    assert [band.GetOverview(i).XSize for i in range(band.GetOverviewCount())] == [648, 324, 162]
+    for level in [band] + [band.GetOverview(i) for i in range(3)]:
+        pixels, hidden = level.ReadAsArray(), level.GetMaskBand().ReadAsArray() == 0
+        assert hidden[0, 0] and not hidden[-1, -1] and np.all(pixels[hidden] == np.float32(nodata))
+        assert 99 < pixels[~hidden].min() and pixels[~hidden].max() < 201
 
 
 def test_the_overviews_show_the_corner_too(tmp_path):

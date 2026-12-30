@@ -1383,6 +1383,7 @@ class FileInfo:
         algorithm: Compression algorithm name
         bands: Number of bands
         transparency: Transparency description (e.g., 'Alpha', 'Mask', 'None')
+        unit: Unit of the values, or a list for several bands (optional)
         quality: JPEG/JXL quality setting (optional, only for lossy formats)
         decimals: Decimal precision for float types (optional, can be int or list)
         predictor: Predictor setting for LZW/DEFLATE/ZSTD (optional)
@@ -1413,6 +1414,7 @@ class FileInfo:
     algorithm: str
     bands: int
     transparency: str
+    unit: Optional[str] = None
     quality: Optional[Any] = None
     decimals: Optional[Union[int, List[int]]] = None
     predictor: Optional[str] = None
@@ -1436,6 +1438,8 @@ class FileInfo:
             headers.append('File')
         headers.extend(['Type', 'COG', 'BigTIFF', 'Algorithm', 'Bands', 'Transparency'])
 
+        if self.unit is not None:
+            headers.append('Unit')
         if self.quality is not None:
             headers.append('Quality')
         if self.decimals is not None:
@@ -1475,6 +1479,8 @@ class FileInfo:
                 row.append(self.bands)
             elif header == 'Transparency':
                 row.append(self.transparency)
+            elif header == 'Unit':
+                row.append(self.unit if self.unit is not None else '')
             elif header == 'Quality':
                 row.append(self.quality if self.quality is not None else '')
             elif header == 'Decimals':

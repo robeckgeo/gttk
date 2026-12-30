@@ -56,24 +56,18 @@ def _run(args):
 
 
 def _creation_options(monkeypatch, args):
-    """Capture the creation options gttk hands the driver, without writing."""
-    captured = {}
-    real_translate = gdal.Translate
+    """Capture the creation options gttk hands the COG driver."""
+    captured = []
+    real_write = ocmp._write_cog
 
-    def spy(dst, src, options=None, **kw):
-        captured['options'] = list(getattr(options, '__dict__', {}).get('creationOptions', []) or [])
-        return real_translate(dst, src, options=options, **kw)
+    def spy(output_path, source_path, units, translate_options, creation_options, callback=None):
+        captured.append(list(creation_options))
+        return real_write(output_path, source_path, units, translate_options, creation_options, callback)
 
-    # TranslateOptions is opaque; capture from the list gttk builds instead.
-    real_builder = gdal.TranslateOptions
-
-    def builder_spy(*a, **kw):
-        captured['options'] = list(kw.get('creationOptions', []) or [])
-        return real_builder(*a, **kw)
-
-    monkeypatch.setattr(gdal, 'TranslateOptions', builder_spy)
+    monkeypatch.setattr(ocmp, '_write_cog', spy)
     _run(args)
-    return captured.get('options', [])
+    options, = captured                 # one COG was written, and it had options
+    return options
 
 
 # --- Argument resolution ---------------------------------------------------
@@ -85,7 +79,7 @@ class TestOverviewDefaults:
         ('thematic', 'NEAREST'),
         ('image', 'NEAREST'),
         ('dem', 'BILINEAR'),
-        ('error', 'BILINEAR'),
+        ('error', 'NEAREST'),
         ('scientific', 'BILINEAR'),
     ])
     def test_default_resampling_by_product_type(self, product_type, expected):
@@ -117,7 +111,8 @@ class TestOverviewDefaults:
                               overview_resampling='SPLINEY')
 
     def test_rejects_interpolating_resampling_on_thematic(self):
-        with pytest.raises(ValueError, match="invent class codes"):
+        """It names the palette too: a class map usually has one, and there colors are blended."""
+        with pytest.raises(ValueError, match="invent class codes.*palette"):
             OptimizeArguments(product_type='thematic', overview_resampling='CUBIC')
 
     def test_allows_mode_on_thematic(self):
@@ -234,6 +229,20 @@ class TestPredictorResolution:
         # 'NONE' is not in the COG driver's PREDICTOR value list; 1 is.
         assert oc.default_predictor_for('thematic') == 1
 
+    @pytest.mark.parametrize("decimals,data_type,expected", [
+        (1, 'Float32', 1), (2, 'Float32', 1), (None, None, 1),
+        ('none', 'Float32', 3), ('none', 'Float64', 3), ('none', None, 3),
+        ('none', 'Byte', 1), (1, 'Byte', 1),
+    ])
+    def test_errors_get_one_only_at_full_precision(self, decimals, data_type, expected):
+        """Rounded errors are noise of a few steps, and noise compresses best as it is."""
+        assert oc.default_predictor_for('error', decimals, data_type) == expected
+
+    @pytest.mark.parametrize("product_type,expected", [('dem', 2), ('scientific', 3), ('image', 1), ('thematic', 1)])
+    def test_no_other_product_depends_on_the_data(self, product_type, expected):
+        assert {oc.default_predictor_for(product_type, decimals, data_type) for decimals in (None, 1, 'none')
+                for data_type in (None, 'Byte', 'Float32')} == {expected}
+
     def test_three_falls_back_to_two_on_integer_data(self):
         predictor, warning = oc.resolve_predictor(3, 'UInt16')
         assert predictor == 2
@@ -254,18 +263,16 @@ class TestPredictorResolution:
         assert 'not a valid GDAL value' in warning
 
     @pytest.mark.parametrize("module", ['optimize_compression', 'optimize_compression_arc'])
-    def test_both_optimize_paths_clamp(self, module):
+    def test_both_optimize_paths_settle_what_the_input_decides(self, module):
         """The clamp needs the raster's data type, so it cannot live in the resolver
-        and each orchestrator has to do it.  The ArcGIS path did not, which meant a
+        and each orchestrator has to ask for it.  The ArcGIS path did not, which meant a
         'scientific' integer raster from the toolbox handed GDAL a PREDICTOR=3 that
-        libtiff will not honour.  Checked structurally: the arc path shells out to a
-        separate GDAL install and cannot be exercised here.
+        libtiff will not honour.  See TestSettleForInput in test_script_arguments.py.
         """
         source = (Path(__file__).resolve().parents[2] / 'gttk' / 'tools'
                   / f'{module}.py').read_text(encoding='utf-8')
-        collapsed = ' '.join(source.split())        # tolerate line wrapping
-        assert 'resolve_predictor(args.predictor' in collapsed
-        assert 'resolve_predictor( args.overview_predictor' in collapsed
+        assert source.count('settle_for_input(args') == 1
+        assert 'resolve_predictor(' not in source, 'and not beside it'
 
     @pytest.mark.parametrize("module", ['optimize_compression', 'optimize_compression_arc'])
     def test_both_optimize_paths_report_their_settings(self, module):

@@ -4,8 +4,57 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`-u, --unit`** on `gttk optimize` and `optimize-arc`, and *Unit of the Values* in the ArcGIS
+  dialog: states the unit of the values, one for all bands or one for each (`--unit degree,percent`;
+  `none` states no unit). It is a statement; no value is converted
+- **The comparison report shows the unit of both files** when either one states it, so the report
+  that every `optimize` run writes tells when a unit is missing
+
+### Changed
+
+- **New defaults for `-t error`.** Overviews are built with `NEAREST` instead of `BILINEAR`, and the
+  predictor is 1 instead of 2, or 3 for floats that are not rounded (`-d none`). A blend of errors is
+  the error of no post: along the edges of constant areas it made up values, and it lowered the
+  largest errors (in a test raster the 99th percentile fell from 4.0 m to 3.1 m in the third
+  overview). Rounded test rasters came out 12 to 26% smaller. `--overview-resampling` and
+  `--predictor` still take any other value
+- **`-t error` loses no error without a word.** Positive errors that rounding would turn into 0,
+  which means "no error", become the smallest step instead, in the raster and in its overviews. With
+  LERC, whose default tolerance stays 0.1, positive errors below the tolerance are raised to it
+  first. A warning gives their number and share. **Negative values fail the run**, for every codec
+  and data type: usually they are a NoData value that the file does not declare, and the message
+  says how to name it. Signed differences are `-t scientific`
+- **The unit of an elevation model has to agree with its vertical frame.** `-t dem` fails before any
+  work is done when the unit of the input, or `--unit`, contradicts the frame: feet with NAVD88
+  height in meters, for example. The message names both ways out. International and US survey feet
+  are 2 parts per million apart and only give a warning
+- **A raster with a palette never gets blended overviews**, whatever its type. GDAL averages the
+  colors and takes the closest entry, which can stand for any value. Without
+  `--overview-resampling` the kernel is `NEAREST`; a kernel that blends fails the run
+- **`--vertical-srs` with a type other than `dem`** is still ignored, now with a warning
+- **Statistics are computed only for the `.aux.xml` sidecar.** `--write-pam-xml False` saves that
+  pass over the raster
+- **`gttk optimize-arc`** rounds after it has made the masks, and under the same conditions as
+  `gttk optimize`: an uncompressed output (`-a NONE`) keeps its values. Its last step is three
+  commands now, and one more reads the units back
+- **The ArcGIS dialog** hands its pre-filled predictor and overview kernel over only when they were
+  changed, and a folder run in which a file failed ends with an error, not with "Tool completed
+  successfully."
+
 ### Fixed
 
+- **The unit of a band survives.** Every COG from `gttk optimize`, and every file from
+  `gttk optimize-arc`, lost the unit of its input, because `gdal_translate -stats` drops it. The
+  unit is carried on now, and a run fails if it did not arrive in the output. The values of the
+  files made so far are right; to give one its unit back, make it again from its original. A unit
+  that GDAL knows only from the vertical frame of the input is written into error rasters, whose
+  numbers are errors of those heights, and left out of other types
+- **Plain GeoTIFFs have their overviews.** Since 0.8.1, `gttk optimize --cog False` wrote empty
+  ones, all 0 or all NoData, for thematic data, imagery, integers, rasters with a mask, LERC and
+  floats that were not rounded. The raster itself is intact. Make such a file again from its
+  original, or rebuild its overviews with `gdaladdo`
 - **COGs keep their whole transparency mask.** The last tile of the mask came out transparent: up to
   256 x 256 pixels in the lower right corner of an image with NoData values or a mask of its own,
   and of an elevation model with a mask. The values below it are intact, but such a COG has to be
@@ -18,6 +67,18 @@ All notable changes to this project will be documented in this file.
   of each neighboring tile. Thematic data now keep the `Point` of their input, per file in a
   directory run and in the ArcGIS path too; everything else about `--raster-type` is unchanged. In
   the ArcGIS dialog the *Raster Type* box stays empty for thematic data until a value is picked
+- **Every overview arrives, whatever the NoData value.** With one that the data type cannot hold
+  exactly, in the file or in `--nodata` (-99999.123 in Float32, for example), a rounded COG had only
+  its first overview. The NoData value is now stated as the band holds it
+- **`--nodata` on an input that declares none** protects the values it names from rounding. They
+  were rounded first, so a value such as -9999.25 no longer matched its own tag
+- **The vertical frame of the input is recognized.** `-t dem` warns, as it was meant to, when
+  `--vertical-srs` names another one. For the other types, whose output has no vertical frame, the
+  dataset's `UNITTYPE` item goes with it
+- **A GEO_METADATA record that begins with a line break** keeps it in the COGs of `gttk optimize`
+- **`gttk optimize-arc -d none`** failed on floats, and `none` is the default for `scientific`
+- **`gttk optimize-arc` on a directory** exits 1 when a file failed, after finishing the others, and
+  no longer carries what it settled for one file, such as the predictor, on to the next
 
 ## [0.13.0] - 2026-10-22
 

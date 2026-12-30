@@ -35,18 +35,18 @@ import sys
 import traceback
 from osgeo import gdal
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 from gttk.tools.compare_compression import generate_report_for_datasets
+from gttk.utils.band_units import check_written_units, describe_units, get_units, read_units, resolve_units, set_units
 from gttk.utils.exceptions import ProcessingStepFailedError
 from gttk.utils.gdal_env import gdal_env
 from gttk.utils.geotiff_processor import read_geotiff
 from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT
-import gttk.utils.optimize_constants as oc
 from gttk.utils.cli_help import render_resolved_settings
 from gttk.utils.path_helpers import get_geotiff_files, prepare_output_path, copy_folder_structure
 from gttk.utils.performance_tracker import PerformanceTracker
-from gttk.utils.preprocessor import preprocess_geotiff, round_overviews, Workspace
-from gttk.utils.script_arguments import OptimizeArguments
+from gttk.utils.preprocessor import error_floor, preprocess_geotiff, round_overviews, Workspace
+from gttk.utils.script_arguments import OptimizeArguments, settle_for_input
 from gttk.utils.srs_logic import handle_srs_logic, check_vertical_srs_mismatch
 from gttk.utils.statistics import calculate_statistics, build_pam_data_from_stats, write_pam_xml
 
@@ -104,7 +104,8 @@ def _process_single_file(args: OptimizeArguments, tracker: Optional[PerformanceT
         try:
             ds = gdal.Open(str(args.input_path))
             if ds:
-                check_vertical_srs_mismatch(ds, args.vertical_srs, str(args.input_path))
+                if args.product_type == PT.DEM.value:
+                    check_vertical_srs_mismatch(ds, args.vertical_srs, str(args.input_path))
                 ds = None
             _orchestrate_geotiff_optimization(args, workspace, tracker)
 
@@ -231,6 +232,33 @@ def _calculate_overview_levels(x_size: int, y_size: int, tile_size: int = 512) -
     logger.debug(f"Calculated overview levels for {x_size}x{y_size}: {levels}")
     return levels
 
+def _write_cog(output_path: Path, source_path: str, units: List[str], translate_options: Dict[str, Any],
+               creation_options: List[str], callback=None) -> Optional[gdal.Dataset]:
+    """
+    Write a COG with fresh statistics in it, and with the units of its bands.
+
+    ``gdal.Translate`` copies a band's unit only where it may copy the old statistics too, and
+    ``stats=True`` forbids that. GDAL then puts a virtual file between the source and the COG.
+    Here the virtual file is made in a step of its own, so that the units can be stated on it.
+    Tiles, tags and items come out as from the single call.
+
+    Args:
+        output_path: The COG.
+        source_path: The intermediate file, closed.
+        units: One unit per band; an empty string states none.
+        translate_options: ``gdal.TranslateOptions`` for the pixels and the georeferencing.
+        creation_options: Options of the COG driver.
+        callback: GDAL progress callback.
+    """
+    virtual_ds = gdal.Translate('', source_path, options=gdal.TranslateOptions(
+        format='VRT', stats=True, **translate_options))
+    if virtual_ds is None:
+        return None
+    set_units(virtual_ds, units)
+    return gdal.GetDriverByName('COG').CreateCopy(str(output_path), virtual_ds, 0, options=creation_options,
+                                                  callback=callback)
+
+
 def _orchestrate_geotiff_optimization(args: OptimizeArguments, workspace: Workspace, tracker: Optional[PerformanceTracker] = None):
     """Orchestrates the end-to-end GeoTIFF optimization and compression workflow."""
     with gdal_env():
@@ -252,30 +280,24 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
     target_srs = handle_srs_logic(args, input_info)
     source_metadata = original_input_ds.GetMetadata()
 
-    # PREDICTOR=3 is the TIFF floating-point predictor; libtiff rejects it on integer
-    # samples, so clamp it now that the source data type is known.  Overviews follow.
-    args.predictor, _pred_warning = oc.resolve_predictor(args.predictor, input_info.data_type)
-    if _pred_warning:
-        logger.warning(_pred_warning)
-    args.overview_predictor, _ovr_warning = oc.resolve_predictor(
-        args.overview_predictor, input_info.data_type)
-    if _ovr_warning and _ovr_warning != _pred_warning:
-        logger.warning(f"Overview {_ovr_warning[0].lower()}{_ovr_warning[1:]}")
+    # The units come from the input, not from the intermediate. Without an item of its own a
+    # band answers with the unit of its vertical frame, and once the intermediate has another
+    # frame, feet would read as meters.
+    units, unit_note = resolve_units(
+        args.product_type, args.unit if 'unit' in args.explicit_fields else None,
+        get_units(original_input_ds, without_alpha=bool(input_info.has_alpha and args.mask_alpha)),
+        input_info.srs, target_srs)
+    args.unit = describe_units(units)
 
-    # A default can also depend on the input: a mask on the nodes of a DEM stays there.
-    if 'raster_type' not in args.explicit_fields:
-        args.raster_type = oc.default_raster_type_for(args.product_type, source_metadata.get('AREA_OR_POINT'))
+    paletted = any(original_input_ds.GetRasterBand(i).GetColorTable() is not None
+                   for i in range(1, original_input_ds.RasterCount + 1))
+    notes = settle_for_input(args, input_info.data_type, source_metadata.get('AREA_OR_POINT'), paletted)
+    if unit_note:
+        notes['unit'] = unit_note
 
-    # Logged here rather than on entry: the clamp above is the one decision that cannot
-    # be described from the flags alone, so reporting the settings before it would print
-    # a predictor the run does not use.
-    _clamp_notes = {}
-    if _pred_warning:
-        _clamp_notes['predictor'] = f'clamped for {input_info.data_type} data'
-    if _ovr_warning:
-        _clamp_notes['overview_predictor'] = f'clamped for {input_info.data_type} data'
-    logger.info(render_resolved_settings(args, notes=_clamp_notes,
-                                         data_type=str(input_info.data_type)))
+    # Logged here rather than on entry: what the raster decided cannot be described from the
+    # flags alone, so an earlier report would print a predictor the run does not use.
+    logger.info(render_resolved_settings(args, notes=notes, data_type=str(input_info.data_type)))
 
     temp_ds = None
     final_ds = None
@@ -428,7 +450,7 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
                 temp_ds.BuildOverviews(resampling=resample_alg, overviewlist=overview_list, options=overview_options)
         
             logger.info(f"Rounding overviews to {args.decimals} decimal places...")
-            temp_ds = round_overviews(temp_ds, args.decimals)
+            temp_ds = round_overviews(temp_ds, args.decimals, error_floor(args, input_info.data_type))
         
             if tracker:
                 tracker.stop("overview_creation")
@@ -437,12 +459,7 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
         if tracker:
             tracker.start("final_translate")
         
-        final_options_dict = {
-            'format': 'COG' if args.cog else 'GTiff',
-            'creationOptions': final_creation_options,
-            'stats': True,
-            'callback': None if args.arc_mode else ProgressBar(),
-        }
+        final_options_dict: Dict[str, Any] = {}             # for the COG; a GeoTIFF is copied as it is
 
         # Re-assert the resolved SRS on the final write rather than letting it flow
         # through the intermediate's GeoTIFF keys.  A compound CRS survives that
@@ -470,7 +487,8 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
         elif args.nodata is not None:  # New NoData assignment
             final_options_dict['noData'] = args.nodata
 
-        stats = calculate_statistics(temp_ds)
+        # For the sidecar alone: the STATISTICS_* items inside a COG are GDAL's own.
+        stats = calculate_statistics(temp_ds) if args.write_pam_xml else None
         if args.product_type in [PT.DEM.value, PT.ERROR.value, PT.SCIENTIFIC.value]:
             final_options_dict['resampleAlg'] = gdal.GRA_Bilinear
         else:
@@ -498,19 +516,22 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
             # transparent: up to 256 x 256 pixels in the lower right corner.
             temp_ds.Close()
             temp_ds = gdal.Open(actual_temp_path)
-            # For COG driver, use Translate
-            final_options = gdal.TranslateOptions(**final_options_dict)
-            final_ds = gdal.Translate(str(args.output_path), actual_temp_path, options=final_options)
+            final_ds = _write_cog(args.output_path, actual_temp_path, units, final_options_dict,
+                                  final_creation_options, None if args.arc_mode else ProgressBar())
             if final_ds is None:
-                raise ProcessingStepFailedError("gdal.Translate failed to create COG.")
+                raise ProcessingStepFailedError("GDAL failed to create the COG.")
         else:
             # For GTiff driver (cog=False), use CreateCopy to preserve all internal structures
             logger.info("Using CreateCopy() for GTiff format to preserve internal structures.")
+            set_units(temp_ds, units)
             driver = gdal.GetDriverByName('GTiff')
             final_ds = driver.CreateCopy(str(args.output_path), temp_ds, options=final_creation_options)
             if final_ds is None:
                 raise ProcessingStepFailedError("CreateCopy failed to create GeoTIFF.")
         final_ds.FlushCache()
+        # GDAL lists the tiles of a new GeoTIFF in the file when it closes it. Opened again
+        # before that, it had none yet, and the overviews built from it below were all zeros.
+        final_ds = None
         if not Path(args.output_path).is_file():
             raise ProcessingStepFailedError(f"The output {args.output_path} was not written.")
     
@@ -561,7 +582,10 @@ def _orchestrate_geotiff_optimization_inner(args: OptimizeArguments, workspace: 
             if tracker:
                 tracker.stop("external_overviews")
     
-        # --- 7. Write external .aux.xml if requested ---
+        # --- 7. Check that the units arrived ---
+        check_written_units(read_units(args.output_path), units, args.output_path)
+
+        # --- 8. Write external .aux.xml if requested ---
         if args.write_pam_xml:
             logger.info("Writing external .aux.xml file for the final dataset...")
             if not stats:

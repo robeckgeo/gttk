@@ -101,7 +101,7 @@ class TestToolboxLoads:
         assert report['errors'] == []
         assert report['language'] == lang
         assert {name: n for name, (_, n, _) in report['dialogs'].items()} == {
-            'OptimizeCompression': 28, 'ReadMetadata': 30, 'CompareCompression': 6,
+            'OptimizeCompression': 29, 'ReadMetadata': 30, 'CompareCompression': 6,
             'TestCompression': 8, 'ValidateMetadata': 11}
         assert all(ok for _, _, ok in report['dialogs'].values())
         expected_label = 'Optimizar compresión' if lang == 'es' else 'Optimize Compression'
@@ -119,14 +119,17 @@ class TestToolboxLoads:
             tool.updateParameters(params)
             imagery = params[6].value
             params[2].value = "Modelo de error"          # a Spanish label in an English session
+            tool.updateParameters(params)
+            error = [params[8].value, params[23].value]
             params[8].value = "2 - Diferenciación horizontal"
             tool.updateParameters(params)
-            print(json.dumps({{"opening": opening, "imagery": imagery,
+            print(json.dumps({{"opening": opening, "imagery": imagery, "error": error,
                                "settled": [params[2].value, params[8].value],
                                "nodata_enabled_for_imagery": params[5].enabled}}))
         ''', env={'GTTK_LANG': 'en'})
         assert report['opening'] == 'DEFLATE'
         assert report['imagery'] == 'JPEG'
+        assert report['error'] == ['1 - None', 'NEAREST']
         assert report['settled'] == ['Error Model', '2 - Horizontal differencing']
 
     def test_thematic_data_leave_the_raster_type_to_the_input(self, tmp_path):
@@ -155,6 +158,88 @@ class TestToolboxLoads:
             print(json.dumps(report))
         ''', env={'GTTK_LANG': 'en'})
         assert report == {'dem': ['PixelIsPoint', True], 'thematic': [None, False], 'chosen': ['PixelIsArea', True]}
+
+
+class TestTheOptimizeDialogRuns:
+    """What the dialog hands over, and what it says afterwards."""
+
+    def hand_over(self, tmp_path, runs, status=0):
+        """Run the dialog for every entry of ``runs``: a product type, and the fields that the
+        user fills in, by position. The tool itself is replaced; it returns ``status``."""
+        source = tmp_path / 'in.tif'
+        MockGeoTIFF(width=16, height=16).save_to_file(source)
+        return run(f'''
+            module = load({str(PYT)!r})
+            given, said, report = [], [], {{}}
+            module.oc.optimize_compression = lambda args: given.append(args) or {status}
+            class Messages:
+                addMessage = lambda self, message: said.append(["message", message])
+                addWarningMessage = lambda self, message: said.append(["warning", message])
+                addErrorMessage = lambda self, message: said.append(["error", message])
+            tool = module.OptimizeCompression()
+            for name, (product_type, choices) in {runs!r}.items():
+                params = tool.getParameterInfo()
+                params[0].value, params[1].value = {str(source)!r}, {str(tmp_path / 'out.tif')!r}
+                params[2].value = module.PRODUCT_TYPE.label(product_type)
+                params[4].value = params[4].filter.list[0]
+                tool.updateParameters(params)
+                for index, value in choices.items():
+                    params[index].value = value
+                tool.updateParameters(params)
+                said.clear()
+                tool.execute(params, Messages())
+                args = given[-1]
+                report[name] = {{"predictor": args.predictor, "overview_resampling": args.overview_resampling,
+                                 "unit": args.unit, "chosen": sorted(args.explicit_fields), "said": list(said)}}
+            print(json.dumps(report))
+        ''', env={'GTTK_LANG': 'en'})
+
+    def test_what_the_dialog_filled_in_is_no_choice(self, tmp_path):
+        """The input can call for another value: a raster with a palette for NEAREST. That is
+        an error when the user chose a kernel that blends, so a pre-filled one must not count."""
+        report = self.hand_over(tmp_path, {
+            'dem': ('dem', {}), 'error': ('error', {}), 'scientific': ('scientific', {}),
+            'chosen': ('scientific', {8: '2 - Horizontal differencing', 23: 'AVERAGE'})})
+        settings = {name: (values['predictor'], values['overview_resampling'],
+                           [field for field in ('predictor', 'overview_resampling') if field in values['chosen']])
+                    for name, values in report.items()}
+        assert settings == {
+            'dem': (2, 'BILINEAR', []), 'error': (1, 'NEAREST', []), 'scientific': (3, 'BILINEAR', []),
+            'chosen': (2, 'AVERAGE', ['predictor', 'overview_resampling'])}
+
+    def test_the_unit_is_handed_over_as_typed_and_an_empty_field_says_nothing(self, tmp_path):
+        report = self.hand_over(tmp_path, {'empty': ('error', {}), 'cleared': ('error', {28: ''}),
+                                           'typed': ('error', {28: 'm'}), 'two': ('scientific', {28: 'degree, percent'})})
+        assert {name: (values['unit'], 'unit' in values['chosen']) for name, values in report.items()} == {
+            'empty': (None, False), 'cleared': (None, False), 'typed': ('m', True), 'two': ('degree, percent', True)}
+
+    @pytest.mark.parametrize('lang', ['en', 'es'])
+    def test_a_blank_entry_in_the_unit_is_reported_at_the_field(self, lang):
+        report = run(f'''
+            module = load({str(PYT)!r})
+            tool, report = module.OptimizeCompression(), {{}}
+            for text in (None, "", "m", "m,none", "m,,ft"):
+                params, said = tool.getParameterInfo(), []
+                params[28].setErrorMessage = said.append
+                params[28].value = text
+                tool.updateMessages(params)
+                report[str(text)] = said
+            print(json.dumps(report))
+        ''', env={'GTTK_LANG': lang})
+        blank = report.pop('m,,ft')
+        assert set(map(tuple, report.values())) == {()}
+        assert len(blank) == 1 and "'m,,ft'" in blank[0] and "'none'" in blank[0]
+        assert blank[0].startswith('La unidad' if lang == 'es' else 'The unit')
+
+    def test_a_run_that_reports_a_failure_does_not_end_as_a_success(self, tmp_path):
+        """A folder run goes on after a file that fails, and says so with its status."""
+        said = self.hand_over(tmp_path, {'folder': ('error', {})}, status=1)['folder']['said']
+        assert [message for kind, message in said if kind == 'error'] == [
+            'Some files could not be optimized. The messages above name them.']
+        assert not any('successfully' in message or 'to the map' in message for _, message in said)
+
+        said = self.hand_over(tmp_path, {'file': ('error', {})})['file']['said']
+        assert ['message', 'Tool completed successfully.'] in said and not any(kind == 'error' for kind, _ in said)
 
 
 class TestThisCheckoutWins:

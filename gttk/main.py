@@ -151,7 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
         compression.add_argument('-p', '--predictor', type=int, choices=[1, 2, 3], dest='predictor',
                                  help=f"Predictor, for LZW/DEFLATE/ZSTD only. Default: "
                                       f"{ch.default_clause('predictor', algorithm='DEFLATE')}. "
-                                      f"3 is the floating-point predictor and falls back to 2 on integer data.")
+                                      f"3 is the floating-point predictor and falls back to 2 on integer data. "
+                                      f"An error raster of floats gets it with '-d none'.")
         compression.add_argument('-l', '--level', type=int, dest='level',
                                  help=f"Compression level, for DEFLATE/ZSTD only. Default: "
                                       f"{ch.default_clause('level', algorithm='DEFLATE')} (DEFLATE), "
@@ -180,7 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help=f"Resampling kernel for overviews: "
                                     f"{', '.join(oc.OVERVIEW_RESAMPLING_CHOICES)}. Default: "
                                     f"{ch.default_clause('overview_resampling')}. Categorical data must "
-                                    f"not be interpolated, so an interpolating kernel is rejected for 'thematic'.")
+                                    f"not be interpolated, so an interpolating kernel is rejected for 'thematic' "
+                                    f"and for every raster with a palette.")
         overviews.add_argument('--overview-compress', type=str.upper, choices=list(oc.OVERVIEW_COMPRESS_CHOICES), metavar='CODEC', dest='overview_compress',
                                help=f"Compression for overviews: {', '.join(oc.OVERVIEW_COMPRESS_CHOICES)}. "
                                     f"Default: same as --algorithm.")
@@ -201,7 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
                             help=f"Override raster type ('point' for PixelIsPoint, 'area' for PixelIsArea). "
                                  f"Default: {ch.default_clause('raster_type').lower()}; "
                                  f"thematic stays 'point' where the input is.")
-        georef.add_argument('-s', '--vertical-srs', type=str, default=None, dest='vertical_srs', help="Vertical SRS, e.g. EPSG:5703. Required for 'dem'.")
+        georef.add_argument('-s', '--vertical-srs', type=str, default=None, dest='vertical_srs', help="Vertical SRS, e.g. EPSG:5703. Required for 'dem'; ignored for every other type.")
+        georef.add_argument('-u', '--unit', type=str, default=None, metavar='UNIT[,UNIT...]', dest='unit',
+                            help="The unit of the values, e.g. m: one for all bands, or a list with one for each. It is "
+                                 "stated as given, and no value is converted. 'none' states no unit. Default: inherited "
+                                 "from the input file. In a 'dem' it has to agree with the vertical SRS.")
         georef.add_argument('-g', '--geo-metadata', type=bool_or_path, default=False, metavar='BOOL|PATH', dest='geo_metadata',
                             help='Embed an XML metadata record in the GEO_METADATA tag: True embeds the external XML '
                                  'file (.xml or _meta.xml) found beside the input, a path embeds that record. The '

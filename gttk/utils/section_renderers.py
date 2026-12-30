@@ -21,6 +21,7 @@ Classes:
     Renderer: Abstract base class for all renderers
     MarkdownRenderer: Renders metadata sections as Markdown
 """
+import html
 import json
 import re
 from abc import ABC, abstractmethod
@@ -1035,10 +1036,15 @@ class MarkdownRenderer(Renderer):
         base_row = data.base_file.to_row(headers)
         comp_row = data.comp_file.to_row(headers)
 
+        def cell(value) -> str:
+            # A unit is free text from the file: a pipe would open another cell, and the
+            # HTML report passes markup on.
+            return html.escape(str(value), quote=False).replace('|', r'\|')
+
         lines.append(f"| {' | '.join(headers)} |")
         lines.append(f"| {' | '.join(['---'] * len(headers))} |")
-        lines.append(f"| {' | '.join([str(v) for v in base_row])} |")
-        lines.append(f"| {' | '.join([str(v) for v in comp_row])} |")
+        lines.append(f"| {' | '.join([cell(v) for v in base_row])} |")
+        lines.append(f"| {' | '.join([cell(v) for v in comp_row])} |")
         lines.append("")
 
         # Add result summary

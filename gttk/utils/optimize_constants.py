@@ -37,7 +37,17 @@ def default_max_z_error_for(product_type: str):
 def default_level_for(algorithm: str):
     return DEFAULT_LEVEL_BY_ALGORITHM.get(algorithm)
 
-def default_predictor_for(product_type: str):
+def default_predictor_for(product_type: str, decimals=None, data_type: Optional[str] = None) -> int:
+    """Predictor for LZW, DEFLATE and ZSTD.
+
+    In an error raster it depends on the values. Rounded errors, and integers, differ from
+    their neighbors by noise of a few steps, which compresses best as it is. Floats kept at
+    full precision want the floating-point predictor. ``data_type`` is None as long as no
+    file is open.
+    """
+    if (product_type == ProductType.ERROR.value and decimals == NO_ROUNDING
+            and (data_type is None or is_float_dtype(data_type))):
+        return DEFAULT_UNROUNDED_ERROR_PREDICTOR
     return DEFAULT_PREDICTOR_BY_TYPE.get(product_type, DEFAULT_DEM_PREDICTOR)
 
 def default_raster_type_for(product_type: str, source: Optional[str] = None) -> str:
@@ -59,8 +69,8 @@ def default_raster_type_for(product_type: str, source: Optional[str] = None) -> 
 def default_overview_resampling_for(product_type: str):
     """Resampling kernel for overview generation, by product type.
 
-    NEAREST for categorical (thematic) and paletted (image) data, BILINEAR for
-    continuous surfaces.  Callers may override; see ``--overview-resampling``.
+    NEAREST for categorical (thematic) and paletted (image) data and for errors,
+    BILINEAR for continuous surfaces.  Callers may override; see ``--overview-resampling``.
     """
     return DEFAULT_OVERVIEW_RESAMPLING_BY_TYPE.get(product_type, 'BILINEAR')
 
@@ -160,7 +170,8 @@ DEFAULT_THEMATIC_MAX_Z_ERROR = 0.0  # class codes: lossless or nothing
 
 # Default predictor by product_type
 DEFAULT_DEM_PREDICTOR = 2
-DEFAULT_ERROR_PREDICTOR = 2
+DEFAULT_ERROR_PREDICTOR = 1
+DEFAULT_UNROUNDED_ERROR_PREDICTOR = 3  # floats with --decimals none
 DEFAULT_SCIENTIFIC_PREDICTOR = 3
 DEFAULT_THEMATIC_PREDICTOR = 1  # PREDICTOR=1 is "no predictor"; GDAL rejects 'NONE'
 DEFAULT_IMAGE_PREDICTOR = 1
@@ -203,9 +214,11 @@ DEFAULT_PREDICTOR_BY_TYPE = {
 # interpolated: averaging class code 2 with class code 4 invents class code 3.
 # The COG driver's own default is an interpolating kernel for any band without a
 # colour table, so this has to be stated explicitly rather than relied upon.
+# A blend of errors is the error of no post: zero can mean "no error", and one constant
+# often marks ground that was filled from another source.
 DEFAULT_OVERVIEW_RESAMPLING_BY_TYPE = {
     ProductType.DEM.value: 'BILINEAR',
-    ProductType.ERROR.value: 'BILINEAR',
+    ProductType.ERROR.value: 'NEAREST',
     ProductType.SCIENTIFIC.value: 'BILINEAR',
     ProductType.THEMATIC.value: 'NEAREST',
     ProductType.IMAGE.value: 'NEAREST',

@@ -36,9 +36,9 @@ from osgeo import gdal, osr
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union, Tuple, TYPE_CHECKING
 from gttk.tools.compare_compression import generate_report_for_datasets
+from gttk.utils.band_units import check_written_units, describe_units, resolve_units
 from gttk.utils.exceptions import ProcessingStepFailedError
-from gttk.utils.optimize_constants import (CompressionAlgorithm as CA, ProductType as PT,
-                                           default_raster_type_for, resolve_predictor)
+from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT, default_raster_type_for
 from gttk.utils.cli_help import render_resolved_settings
 from gttk.utils.config_loader import config
 from gttk.utils.gdal_env import gdal_env, GDAL_OPTIONS_ARC
@@ -49,8 +49,9 @@ from gttk.utils.geotiff_processor import is_nodata_valid, GeoTiffInfo
 from gttk.utils.log_helpers import ArcpyLogHandler, PACKAGE_LOGGER
 from gttk.utils.path_helpers import get_geotiff_files, prepare_output_path, copy_folder_structure
 from gttk.utils.performance_tracker import PerformanceTracker
-from gttk.utils.preprocessor import find_xml_metadata_file, software_tag
-from gttk.utils.script_arguments import OptimizeArguments
+from gttk.utils.preprocessor import (NEGATIVE_ERRORS, error_floor, find_xml_metadata_file, raised_errors_message,
+                                     rounds_values, software_tag)
+from gttk.utils.script_arguments import OptimizeArguments, settle_for_input
 from gttk.utils.srs_logic import handle_srs_logic, check_vertical_srs_mismatch
 from gttk.utils.statistics import calculate_statistics, build_pam_data_from_stats, write_pam_xml
 
@@ -212,15 +213,17 @@ def _get_initial_info(input_path: Path) -> Dict[str, Any]:
         "capture_output": True
     }
     logger.info(f"Requesting initial metadata for {input_path} using gdalinfo...")
-    captured_output = run_gdal_commands([gdalinfo_command])
-    
-    if not captured_output or "stdout" not in captured_output[0]:
-        raise ProcessingStepFailedError("Failed to get initial info: No output captured from gdalinfo.")
-        
+    return _parse_gdalinfo(run_gdal_commands([gdalinfo_command]), input_path)
+
+def _parse_gdalinfo(captured_output: List[Dict[str, Any]], path: Path) -> Dict[str, Any]:
+    """What ``gdalinfo -json``, the last captured command, said about a file."""
+    if not captured_output or "stdout" not in captured_output[-1]:
+        raise ProcessingStepFailedError(f"No output captured from gdalinfo for {path}.")
+
     try:
-        return json.loads(captured_output[0]["stdout"])
+        return json.loads(captured_output[-1]["stdout"])
     except json.JSONDecodeError as e:
-        raise ProcessingStepFailedError(f"Failed to parse gdalinfo JSON output: {e}")
+        raise ProcessingStepFailedError(f"Failed to parse gdalinfo JSON output for {path}: {e}")
 
 def _get_jxl_options(quality: int, effort: int = 7):
     """
@@ -591,224 +594,158 @@ def _write_mask_attachment_script(script_path: Path) -> Path:
     """
     return write_script(script_path, _ATTACH_MASK_SCRIPT)
 
-_ROUND_OVERVIEWS_SCRIPT = """
+_ROUND_SCRIPT = """
 import sys
 import numpy as np
 from osgeo import gdal
 
 gdal.UseExceptions()
 
-DECIMALS = {decimals}
+OVERVIEWS = {overviews}     # round the overviews of the file, not its data
+DECIMALS = {decimals}       # None rounds nothing
+FLOOR = {floor}             # the least a positive value may become; None sets no limit
+RAISED = {raised}           # what to say when values were raised to it
+NEGATIVE = {negative}       # what to say when values are negative; None allows them
 
-def round_overviews(filepath):
-    decimals = DECIMALS
 
-    print(f"Opening dataset for overview rounding: {{filepath}}")
+def strips(band):
+    # Whole rows of blocks, about 8 MB at a time.
+    block_rows = max(1, band.GetBlockSize()[1])
+    rows = block_rows * max(1, 2 ** 23 // (8 * band.XSize * block_rows))
+    for y in range(0, band.YSize, rows):
+        yield y, min(rows, band.YSize - y)
+
+
+def differs(pixels, nodata):
+    # A Python float is compared at the precision of the pixels; NaN is dealt with below.
+    return np.ones(pixels.shape, bool) if nodata is None or nodata != nodata else pixels != float(nodata)
+
+
+def refuse_negatives(band):
+    scale, offset, masked = band.GetScale(), band.GetOffset(), band.GetMaskFlags() & gdal.GMF_PER_DATASET
+    negative, posts, smallest, stored = 0, 0, 0, None
+    for y, rows in strips(band):
+        pixels = band.ReadAsArray(0, y, band.XSize, rows)
+        shown = differs(pixels, band.GetNoDataValue()) & ~np.isnan(pixels)
+        if masked:
+            shown &= band.GetMaskBand().ReadAsArray(0, y, band.XSize, rows) != 0
+        pixels = pixels[shown]
+        values = pixels.astype(np.float64) * (1.0 if scale is None else scale) + (offset or 0.0)
+        posts += values.size
+        if values.size and values.min() < 0:
+            negative += np.count_nonzero(values < 0)
+            if values.min() < smallest:
+                smallest, stored = values.min(), pixels[values.argmin()]
+    if negative:
+        name = str(stored)
+        name = name[:-2] if name.endswith('.0') else name
+        scaled = scale is not None or offset is not None
+        sys.exit(NEGATIVE.format(negative=negative, posts=posts, stored=name,
+                                 smallest=f"{{smallest:.9g}} (stored as {{name}})" if scaled else name))
+
+
+def round_band(band):
+    nodata = band.GetNoDataValue()
+    raised, posts = 0, 0
+    for y, rows in strips(band):
+        pixels = band.ReadAsArray(0, y, band.XSize, rows)
+        # Finite values that are not NoData; the others keep their exact bits.
+        valid = np.isfinite(pixels) & differs(pixels, nodata)
+        values = pixels[valid]
+        rounded = values if DECIMALS is None else np.round(values.astype(np.float64), DECIMALS).astype(pixels.dtype)
+        if FLOOR is not None:
+            least = pixels.dtype.type(FLOOR)
+            low = (values > 0) & (rounded < least)
+            posts += np.count_nonzero(values >= 0)
+            raised += np.count_nonzero(least - values[low] > 1e-6 * least)
+            rounded = np.where(low, least, rounded)
+        pixels[valid] = rounded
+        band.WriteArray(pixels, 0, y)
+    band.FlushCache()
+    return raised, posts
+
+
+def main(filepath):
     ds = gdal.Open(filepath, gdal.GA_Update)
-    if not ds:
-        print("Failed to open dataset for overview rounding")
-        sys.exit(1)
-    
-    band_count = ds.RasterCount
-    print(f"Processing {{band_count}} band(s)...")
-    
-    for band_idx in range(1, band_count + 1):
-        band = ds.GetRasterBand(band_idx)
-        overview_count = band.GetOverviewCount()
-        
-        if overview_count == 0:
-            print(f"Band {{band_idx}}: No overviews found")
+    for index in range(1, ds.RasterCount + 1):
+        band = ds.GetRasterBand(index)
+        if NEGATIVE is not None:
+            refuse_negatives(band)
+        if DECIMALS is None and FLOOR is None:
             continue
-        
-        print(f"Band {{band_idx}}: Rounding {{overview_count}} overview(s) to {{decimals}} decimal places...")
-        
-        for ovr_idx in range(overview_count):
-            overview_band = band.GetOverview(ovr_idx)
-            
-            # Read the overview data
-            array = overview_band.ReadAsArray()
-            
-            if array is None:
-                print(f"  Warning: Failed to read overview {{ovr_idx}}")
-                continue
-            
-            # Round the finite, non-NoData pixels only: NoData and NaN keep their exact bits.
-            nodata = overview_band.GetNoDataValue()
-            valid = np.isfinite(array)
-            if nodata is not None and nodata == nodata:
-                valid &= (array != array.dtype.type(nodata))
-            rounded_array = array.copy()
-            rounded_array[valid] = np.round(array[valid].astype(np.float64), decimals).astype(array.dtype)
-            
-            # Write back the rounded data
-            result = overview_band.WriteArray(rounded_array)
-            if result != 0:
-                print(f"  Warning: Failed to write rounded data to overview {{ovr_idx}}")
-                continue
-            
-            overview_band.FlushCache()
-            print(f"  Overview {{ovr_idx}} ({{overview_band.XSize}}x{{overview_band.YSize}}): Rounded successfully")
-    
-    # Flush all changes
-    ds.FlushCache()
-    filepath_str = filepath
-    ds = None  # Close the dataset
-    
-    # Reopen to ensure changes are visible
-    print("Reopening dataset to verify changes...")
-    ds = gdal.Open(filepath_str, gdal.GA_ReadOnly)
-    if ds:
-        print(f"Dataset reopened successfully with {{ds.RasterCount}} band(s)")
-        ds = None
-    else:
-        print("Warning: Could not reopen dataset for verification")
-    
-    print("Overview rounding complete.")
+        for part in [band.GetOverview(i) for i in range(band.GetOverviewCount())] if OVERVIEWS else [band]:
+            raised, posts = round_band(part)
+            print(f"Band {{index}}, {{part.XSize}} x {{part.YSize}}: rounded")
+            if raised and RAISED is not None:
+                print(RAISED.format(raised=raised, posts=posts, share=raised / posts, floor=FLOOR), file=sys.stderr)
+    ds.Close()
+
 
 if __name__ == "__main__":
-    round_overviews(sys.argv[1])
+    main(sys.argv[1])
 """
 
 
-def _write_round_overviews_script(script_path: Path, decimals: int) -> Path:
+def _write_round_data_script(script_path: Path, decimals: Optional[int], floor: Optional[float] = None,
+                             raised: Optional[str] = None, negative: Optional[str] = None) -> Path:
     """
-    Writes a temporary Python script to round overview values in-place.
-    This script is intended to be executed by the gdal_runner in the isolated environment;
-    the command that runs it passes the GeoTIFF as its one argument.
-
-    Args:
-        script_path: Path where the script will be written
-        decimals: Number of decimal places to round to
-    """
-    return write_script(script_path, _ROUND_OVERVIEWS_SCRIPT, decimals=decimals)
-
-_RUN_TRANSLATE_SCRIPT = """
-import sys
-import json
-from osgeo import gdal
-
-gdal.UseExceptions()
-gdal.SetConfigOption('OSR_WKT_FORMAT','WKT2_2019')
-gdal.SetConfigOption('GTIFF_WRITE_SRS_WKT2','YES')
-gdal.SetConfigOption('GTIFF_SRS_SOURCE','WKT')
-
-OPTIONS = {options}
-
-def run_translate(input_path, output_path, xml_file=None):
-    # Load base options
-    options = list(OPTIONS)
-
-    # Inject metadata if provided
-    if xml_file:
-        try:
-            with open(xml_file, 'r', encoding='utf-8') as f:
-                xml_content = f.read()
-            options.extend(["-mo", f"GEO_METADATA={{xml_content}}"])
-            print(f"Loaded GEO_METADATA from {{xml_file}}")
-        except Exception as e:
-            print(f"Error reading metadata file: {{e}}")
-            sys.exit(1)
-            
-    print(f"Translating {{input_path}} to {{output_path}}...")
-    
-    # Use gdal.Translate
-    try:
-        ds = gdal.Open(input_path)
-        if not ds:
-            print(f"Failed to open input dataset: {{input_path}}")
-            sys.exit(1)
-            
-        gdal.Translate(output_path, ds, options=options)
-        print("Translation complete.")
-        ds = None
-    except Exception as e:
-        print(f"Translation failed: {{e}}")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    run_translate(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
-"""
-
-
-def _write_translate_script(script_path: Path, options: List[str]) -> Path:
-    """
-    Writes a temporary Python script to perform gdal_translate.
-    This bypasses Windows command line length limits by using the Python API.
-    The command that runs it passes the input, the output and, optionally, the XML
-    metadata file as its arguments.
-    """
-    return write_script(script_path, _RUN_TRANSLATE_SCRIPT, options=list(options))
-
-    
-_ROUND_DATASET_SCRIPT = """
-import sys
-import numpy as np
-from osgeo import gdal
-
-gdal.UseExceptions()
-
-DECIMALS = {decimals}
-
-def round_dataset(filepath):
-    decimals = DECIMALS
-
-    print(f"Opening dataset for rounding: {{filepath}}")
-    ds = gdal.Open(filepath, gdal.GA_Update)
-    if not ds:
-        print("Failed to open dataset for rounding")
-        sys.exit(1)
-    
-    band_count = ds.RasterCount
-    print(f"Processing {{band_count}} band(s)...")
-    
-    for band_idx in range(1, band_count + 1):
-        band = ds.GetRasterBand(band_idx)
-        print(f"Band {{band_idx}}: Rounding to {{decimals}} decimal places...")
-        
-        # Read the data
-        array = band.ReadAsArray()
-        if array is None:
-            print(f"  Warning: Failed to read band {{band_idx}}")
-            continue
-        
-        # Round the finite, non-NoData pixels only: NoData and NaN keep their exact bits.
-        nodata = band.GetNoDataValue()
-        valid = np.isfinite(array)
-        if nodata is not None and nodata == nodata:
-            valid &= (array != array.dtype.type(nodata))
-        rounded_array = array.copy()
-        rounded_array[valid] = np.round(array[valid].astype(np.float64), decimals).astype(array.dtype)
-        
-        # Write back the rounded data
-        result = band.WriteArray(rounded_array)
-        if result != 0:
-            print(f"  Warning: Failed to write rounded data to band {{band_idx}}")
-            continue
-        
-        band.FlushCache()
-        print(f"  Band {{band_idx}}: Rounded successfully")
-    
-    # Flush all changes
-    ds.FlushCache()
-    ds = None
-    print("Dataset rounding complete.")
-
-if __name__ == "__main__":
-    round_dataset(sys.argv[1])
-"""
-
-
-def _write_round_data_script(script_path: Path, decimals: int) -> Path:
-    """
-    Writes a temporary Python script to round raster values in-place.
-    This replaces gdal_calc.py for the main data rounding to support multi-band files easily.
+    Writes a temporary Python script to round raster values in-place, as ``optimize`` does.
     The command that runs it passes the GeoTIFF as its one argument.
 
     Args:
         script_path: Path where the script will be written
-        decimals: Number of decimal places to round to
+        decimals: Number of decimal places to round to, or None to round nothing
+        floor: The least a positive value may become (see ``preprocessor.error_floor``)
+        raised: The warning for values that were raised to it, with its counts still open
+        negative: The error for negative values; without one they are allowed
     """
-    return write_script(script_path, _ROUND_DATASET_SCRIPT, decimals=decimals)
+    return write_script(script_path, _ROUND_SCRIPT, overviews=False, decimals=decimals, floor=floor,
+                        raised=raised, negative=negative)
+
+
+def _write_round_overviews_script(script_path: Path, decimals: int, floor: Optional[float] = None) -> Path:
+    """
+    Writes a temporary Python script to round overview values in-place, like the data.
+    This script is intended to be executed by the gdal_runner in the isolated environment;
+    the command that runs it passes the GeoTIFF as its one argument.
+    """
+    return write_script(script_path, _ROUND_SCRIPT, overviews=True, decimals=decimals, floor=floor,
+                        raised=None, negative=None)
+
+_DESCRIBE_SCRIPT = """
+import sys
+from osgeo import gdal
+
+gdal.UseExceptions()
+
+UNITS = {units}
+
+
+def main(vrt_path, record_path=None):
+    ds = gdal.Open(vrt_path, gdal.GA_Update)
+    for index, unit in enumerate(UNITS, start=1):
+        ds.GetRasterBand(index).SetUnitType(unit)
+    if record_path:
+        with open(record_path, 'r', encoding='utf-8') as record:
+            ds.SetMetadataItem('GEO_METADATA', record.read())
+    ds.Close()
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
+"""
+
+
+def _write_describe_script(script_path: Path, units: List[str]) -> Path:
+    """
+    Writes a temporary Python script that adds to a VRT what gdal_translate cannot take.
+
+    That is the unit of each band, for which it has no option, and the GEO_METADATA record,
+    which can be longer than a command line. The command that runs it passes the VRT and,
+    optionally, the file with the record as its arguments.
+    """
+    return write_script(script_path, _DESCRIBE_SCRIPT, units=list(units))
+
 
 def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional[PerformanceTracker] = None):
     """Builds and executes a sequence of GDAL commands."""
@@ -845,42 +782,38 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
         has_alpha=any(b.get('colorInterpretation') == 'Alpha' for b in info.get('bands', []))
     )
 
-    # PREDICTOR=3 is the TIFF floating-point predictor and libtiff rejects it on integer
-    # samples.  The CLI path has always clamped it here; this one did not, so a
-    # 'scientific' integer raster from the toolbox resolved PREDICTOR=3 and handed GDAL
-    # an option it cannot honour.  Overviews follow.
-    args.predictor, _pred_warning = resolve_predictor(args.predictor, input_info.data_type)
-    if _pred_warning:
-        logger.warning(_pred_warning)
-    args.overview_predictor, _ovr_warning = resolve_predictor(
-        args.overview_predictor, input_info.data_type)
-    if _ovr_warning and _ovr_warning != _pred_warning:
-        logger.warning(f"Overview {_ovr_warning[0].lower()}{_ovr_warning[1:]}")
+    target_srs = handle_srs_logic(args, input_info)
 
-    # Decided per file, as a directory run hands the same arguments from one to the next.
-    if 'raster_type' not in args.explicit_fields:
-        args.raster_type = default_raster_type_for(
-            args.product_type, info.get('metadata', {}).get('', {}).get('AREA_OR_POINT'))
+    # An alpha band becomes a mask, unless the options keep it.
+    source_bands = info.get('bands', [])
+    alpha_band_index = next((i for i, band in enumerate(source_bands, start=1)
+                             if args.mask_alpha and band.get('colorInterpretation') == 'Alpha'), None)
+
+    # The units come from the input: gdal_translate drops them, and the intermediate has the
+    # new vertical frame, whose unit GDAL gives for a band without one of its own.
+    units, unit_note = resolve_units(
+        args.product_type, args.unit if 'unit' in args.explicit_fields else None,
+        [band.get('unit', '') for i, band in enumerate(source_bands, start=1) if i != alpha_band_index],
+        input_info.srs, target_srs)
+    args.unit = describe_units(units)
+
+    notes = settle_for_input(args, input_info.data_type,
+                             info.get('metadata', {}).get('', {}).get('AREA_OR_POINT'),
+                             paletted=any('colorTable' in band for band in source_bands))
+    if unit_note:
+        notes['unit'] = unit_note
 
     # Nobody typed these flags -- they came from a dialog, or from the profile -- so
     # saying where each one came from matters more here than on the command line.
-    _clamp_notes = {}
-    if _pred_warning:
-        _clamp_notes['predictor'] = f'clamped for {input_info.data_type} data'
-    if _ovr_warning:
-        _clamp_notes['overview_predictor'] = f'clamped for {input_info.data_type} data'
-    logger.info(render_resolved_settings(args, notes=_clamp_notes,
-                                         data_type=str(input_info.data_type)))
+    logger.info(render_resolved_settings(args, notes=notes, data_type=str(input_info.data_type)))
 
-    # Perform vertical SRS mismatch check
-    target_srs = None
-    ds = gdal.Open(str(args.input_path))
-    if ds:
-        try:
-            target_srs = handle_srs_logic(args, input_info)
-            check_vertical_srs_mismatch(ds, args.vertical_srs, str(args.input_path))
-        finally:
-            ds = None # Ensure the dataset is closed to release file locks
+    if args.product_type == PT.DEM.value:
+        ds = gdal.Open(str(args.input_path))
+        if ds:
+            try:
+                check_vertical_srs_mismatch(ds, args.vertical_srs, str(args.input_path))
+            finally:
+                ds = None # Ensure the dataset is closed to release file locks
 
     commands = []
     current_input = args.input_path
@@ -960,29 +893,10 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
         final_raster_type = args.raster_type or default_raster_type_for(args.product_type)
         preprocess_cmd.extend(["-mo", f"AREA_OR_POINT={final_raster_type}"])
 
-        # Determine bands to keep
-        source_bands = info.get('bands', [])
-        alpha_band_index = None
-        
-        if input_info.has_alpha and args.mask_alpha:
-            # Find alpha band
-            for i, band in enumerate(source_bands, start=1):
-                if band.get('colorInterpretation') == 'Alpha':
-                    alpha_band_index = i
-                    break
-            
-            # Exclude alpha band from the main translation
-            if alpha_band_index:
-                for i in range(1, len(source_bands) + 1):
-                    if i != alpha_band_index:
-                        preprocess_cmd.extend(["-b", str(i)])
-                # Also preserve color interpretation if needed (though mostly redundant if copying all other bands)
-        else:
-             # Explicitly include all bands to avoid single-band default in some cases?
-             # No, default behavior of gdal_translate is to copy all bands.
-             # However, if user reports only 1 band output, we should be explicit.
-             for i in range(1, len(source_bands) + 1):
-                 preprocess_cmd.extend(["-b", str(i)])
+        # State the bands to keep: all of them, except an alpha band that becomes a mask.
+        for i in range(1, len(source_bands) + 1):
+            if i != alpha_band_index:
+                preprocess_cmd.extend(["-b", str(i)])
 
         if target_nodata is not None:
             # If masking is enabled, the NoData value will be unset later.
@@ -1002,23 +916,7 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
         current_input = preprocessed_file
         logger.info(f"Step 3: Packed preprocessing command created. Output: {current_input}")
         
-        # --- Step 3: Rounding (Applied to preprocessed file if needed) ---
-        # Moving rounding here ensures we respect the bands we decided to keep in Step 3
-        # and avoids gdal_calc single-band issue.
-        needs_rounding = args.decimals is not None and input_info.data_type and 'Float' in input_info.data_type
-        if needs_rounding:
-            if tracker:
-                tracker.start("rounding")
-            
-            logger.info(f"Step 3a: Rounding data to {args.decimals} decimal places...")
-            round_data_script_path = tfm.get_temp_path("round_data.py")
-            _write_round_data_script(round_data_script_path, args.decimals or 0)
-            commands.append(python_command(round_data_script_path, current_input))
-            
-            if tracker:
-                tracker.stop("rounding")
-
-        # --- Step 4: Handle Masking (Alpha to Mask OR NoData Masking) ---
+        # --- Step 3: Handle Masking (Alpha to Mask OR NoData Masking) ---
         # The 'preprocessed.tif' has data bands.
         # A mask file may need to be created and attached to it.
         
@@ -1103,6 +1001,28 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             if tracker:
                 tracker.stop("mask_attachment")
 
+        # --- Step 4: Round the Values, and Look After Those of an Error Raster ---
+        # After the masks, as in the standard path: a value that they hide is no error, and
+        # one that rounds to the NoData value must not be hidden.
+        floor = error_floor(args, input_info.data_type)
+        is_error_raster = args.product_type == PT.ERROR.value
+        if rounds_values(args, input_info.data_type) or is_error_raster:
+            if tracker:
+                tracker.start("rounding")
+
+            decimals = int(args.decimals) if rounds_values(args, input_info.data_type) else None
+            if decimals is not None:
+                logger.info(f"Step 3d: Rounding data to {decimals} decimal places...")
+            round_data_script_path = tfm.get_temp_path("round_data.py")
+            _write_round_data_script(
+                round_data_script_path, decimals, floor,
+                raised=raised_errors_message(args, input_info.data_type) if floor is not None else None,
+                negative=NEGATIVE_ERRORS if is_error_raster else None)
+            commands.append(python_command(round_data_script_path, current_input))
+
+            if tracker:
+                tracker.stop("rounding")
+
         if tracker:
             tracker.stop("intermediate_processing")
 
@@ -1173,7 +1093,7 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             # Round the overviews
             logger.info(f"Rounding overviews to {args.decimals} decimal places...")
             round_overviews_script_path = tfm.get_temp_path("round_overviews.py")
-            _write_round_overviews_script(round_overviews_script_path, args.decimals)
+            _write_round_overviews_script(round_overviews_script_path, args.decimals, floor)
             commands.append(python_command(round_overviews_script_path, current_input))
             
             if tracker:
@@ -1184,8 +1104,9 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
         if tracker:
             tracker.start("final_translate")
             
-        # Collect options separate from the command logic
-        translate_options = ["-of", "COG" if args.cog else "GTiff"]
+        # What the output says goes into a VRT first, and how it is stored into the command
+        # that writes it. With both in one call, gdal_translate drops the units of the bands.
+        translate_options = ["-of", "VRT"]
 
         # Add Area/Point with correct priority
         # Use user's value ONLY if it's explicitly provided and not an empty string from the toolbox.
@@ -1267,9 +1188,6 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             logger.warning("discard_lsb is only applied in the standard optimize path, not in "
                            "ArcGIS (arc) mode; this output will not be LSB-quantized.")
 
-        for co in creation_options:
-            translate_options.extend(["-co", co])
-
         translate_options.extend(["-stats"])
 
         # Ensure NoData value is explicitly set on the final output
@@ -1323,21 +1241,23 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
                 xml_metadata_temp_path.write_text(xml_content, encoding='utf-8')
                 logger.info(f"Prepared GEO_METADATA from {xml_path.name}.")
 
-        # Construct final command or script
-        if xml_metadata_temp_path:
-            # Use Python script to bypass CLI limits
-            translate_script_path = tfm.get_temp_path("run_translate.py")
-            _write_translate_script(translate_script_path, translate_options)
-            commands.append(python_command(translate_script_path, current_input, args.output_path,
-                                           xml_metadata_temp_path))
-        else:
-            # Use standard CLI
-            final_translate_cmd = ["gdal_translate",
-                                   "--config", "OSR_WKT_FORMAT", "WKT2_2019",
-                                   "--config", "GTIFF_WRITE_SRS_WKT2", "YES",
-                                   "--config", "GTIFF_SRS_SOURCE", "WKT"] + translate_options + [str(current_input), str(args.output_path)]
-            commands.append({"command": final_translate_cmd})
-            
+        gdal_translate = ["gdal_translate",
+                          "--config", "OSR_WKT_FORMAT", "WKT2_2019",
+                          "--config", "GTIFF_WRITE_SRS_WKT2", "YES",
+                          "--config", "GTIFF_SRS_SOURCE", "WKT"]
+        output_vrt = tfm.get_temp_path("output.vrt")
+        commands.append({"command": gdal_translate + translate_options + [str(current_input), str(output_vrt)]})
+
+        describe_script_path = tfm.get_temp_path("describe_output.py")
+        _write_describe_script(describe_script_path, units)
+        commands.append(python_command(describe_script_path, output_vrt,
+                                       *([xml_metadata_temp_path] if xml_metadata_temp_path else [])))
+
+        final_translate_cmd = gdal_translate + ["-of", "COG" if args.cog else "GTiff"]
+        for co in creation_options:
+            final_translate_cmd.extend(["-co", co])
+        commands.append({"command": final_translate_cmd + [str(output_vrt), str(args.output_path)]})
+
         logger.info(f"Step 5: Final compression command created. Output: {args.output_path}")
 
         if tracker:
@@ -1385,6 +1305,11 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             if tracker:
                 tracker.stop("external_overviews")
 
+        # What the file says by itself, without a sidecar beside it
+        commands.append({"command": ["gdalinfo", "--config", "GDAL_PAM_ENABLED", "NO",
+                                     "-json", "-nomd", "-norat", "-noct", str(args.output_path)],
+                         "capture_output": True})
+
         # Print all commands staged in order
         logger.info(f"\nGDAL commands staged. Total commands: {len(commands)}")
         logger.info("---------------------------------------\n")
@@ -1392,9 +1317,10 @@ def _orchestrate_geotiff_optimization(args: OptimizeArguments, tracker: Optional
             logger.info(f"> {line}\n")
         logger.info("---------------------------------------\n")
 
-        # --- Execute all commands ---
-        run_gdal_commands(commands)
-        
+        # --- Execute all commands, and read back the units that arrived ---
+        written = _parse_gdalinfo(run_gdal_commands(commands), args.output_path)
+        check_written_units([band.get('unit', '') for band in written.get('bands', [])], units, args.output_path)
+
         # --- Write external .aux.xml if requested ---
         if args.write_pam_xml:
             if tracker:
@@ -1431,10 +1357,39 @@ def optimize_compression(args: OptimizeArguments, tracker: Optional[PerformanceT
         return _optimize_compression_arc_inner(args, tracker)
 
 
-def _optimize_compression_arc_inner(args: OptimizeArguments, tracker: Optional[PerformanceTracker] = None):
-    """Main entry point for the ArcPy script."""
+def _optimize_and_report(args: OptimizeArguments, tracker: Optional[PerformanceTracker] = None):
+    """One file: the GDAL commands, then the comparison report."""
+    _orchestrate_geotiff_optimization(args, tracker)
+    if tracker:
+        tracker.start("report_generation")
+    logger.info("GDAL processing complete. Generating report...")
+
+    # Use shared report generation function passing PATHS instead of open datasets
+    # to avoid file locking issues affecting tifffile/metadata extraction
+    generate_report_for_datasets(
+        str(args.input_path),
+        str(args.output_path),
+        args,
+        'Input File',
+        'Output File',
+        args.report_suffix or '_comp'
+    )
+
+    if tracker:
+        tracker.stop("report_generation")
+
+
+def _optimize_compression_arc_inner(args: OptimizeArguments, tracker: Optional[PerformanceTracker] = None) -> int:
+    """
+    Main entry point for the ArcPy script.
+
+    Returns:
+        0 when every file was optimized, 1 when some of a directory were not. A single file
+        that fails raises, and the toolbox shows the message.
+    """
     input_path = str(args.input_path)
     output_path = str(args.output_path)
+    failed: List[str] = []
 
     if tracker:
         tracker.start("total_processing")
@@ -1446,51 +1401,21 @@ def _optimize_compression_arc_inner(args: OptimizeArguments, tracker: Optional[P
         geotiff_files = get_geotiff_files(input_path)
         for file_path in geotiff_files:
             out_file = prepare_output_path(input_path, output_path, file_path)
-            args.input_path = Path(file_path)
-            args.output_path = Path(out_file)
             try:
-                _orchestrate_geotiff_optimization(args, tracker)
-                if tracker:
-                    tracker.start("report_generation")
-                logger.info("GDAL processing complete. Generating report...")
-                
-                # Use shared report generation function passing PATHS instead of open datasets
-                # to avoid file locking issues affecting tifffile/metadata extraction
-                generate_report_for_datasets(
-                    str(args.input_path),
-                    str(args.output_path),
-                    args,
-                    'Input File',
-                    'Output File',
-                    args.report_suffix or '_comp'
-                )
-                
-                if tracker:
-                    tracker.stop("report_generation")
-            except (ProcessingStepFailedError, Exception) as e:
+                # Arguments of its own for every file: what one raster decides, such as its
+                # unit or predictor, says nothing about the next.
+                current_args = OptimizeArguments(**{**vars(args), 'input_path': Path(file_path),
+                                                    'output_path': Path(out_file)})
+                _optimize_and_report(current_args, tracker)
+            except Exception as e:
                 logger.error(f"Error processing {file_path}: {e}")
-                continue
+                failed.append(Path(file_path).name)
+        if failed:
+            logger.error(f"{len(failed)} of {len(geotiff_files)} files failed: {', '.join(failed[:10])}"
+                         f"{'...' if len(failed) > 10 else ''}")
     else:
         try:
-            _orchestrate_geotiff_optimization(args, tracker)
-            if tracker:
-                tracker.start("report_generation")
-            logger.info("GDAL processing complete. Generating report...")
-            
-            # Use shared report generation function passing PATHS instead of open datasets
-            # to avoid file locking issues affecting tifffile/metadata extraction
-            report_path = generate_report_for_datasets(
-                str(args.input_path),
-                str(args.output_path),
-                args,
-                'Input File',
-                'Output File',
-                args.report_suffix or '_comp'
-            )
-            
-            if tracker:
-                tracker.stop("report_generation")
-            
+            _optimize_and_report(args, tracker)
         except RuntimeError as e:
             # This is the exception from run_gdal_commands with detailed stderr
             logger.error(f"A GDAL execution error occurred:\n{e}")
@@ -1504,7 +1429,7 @@ def _optimize_compression_arc_inner(args: OptimizeArguments, tracker: Optional[P
                 tracker.stop("total_processing")
             # Wrap the generic exception to be caught by the .pyt file
             raise RuntimeError(f"An unexpected error occurred: {e}")
-    
+
     if tracker:
         tracker.stop("total_processing")
-    return 0
+    return 1 if failed else 0

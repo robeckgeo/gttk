@@ -24,21 +24,26 @@ Classes:
 
 Functions:
     software_tag: The ``TIFFTAG_SOFTWARE`` value an optimized file carries.
+    rounds_values: Whether a run rounds the values at all.
     round_overviews: Round built overviews the same way as the data.
+    error_floor: The least a positive value of an error raster may become.
+    refuse_negative_errors: Stop at an error raster with negative values.
     preprocess_geotiff: The pipeline.
 """
 import logging
+import math
 import numpy as np
 import shutil
 import tempfile
 import uuid
-from osgeo import gdal, osr
+from osgeo import gdal, gdal_array, osr
 from pathlib import Path
-from typing import Optional, List
+from typing import Iterator, List, NamedTuple, Optional, Tuple
 from gttk.utils.exceptions import ProcessingStepFailedError
-from gttk.utils.optimize_constants import (CompressionAlgorithm as CA, ProductType as PT,
+from gttk.utils.optimize_constants import (LERC_ALGORITHMS, CompressionAlgorithm as CA, ProductType as PT,
                                            default_raster_type_for, discard_lsb_bits_for)
-from gttk.utils.geotiff_processor import remap_nodata_value, mask_nodata_value, normalize_existing_mask, is_nodata_valid, GeoTiffInfo
+from gttk.utils.geotiff_processor import (GeoTiffInfo, is_nodata_valid, mask_nodata_value, nodata_as_held,
+                                           nodata_mask, normalize_existing_mask, remap_nodata_value)
 from gttk.utils.geo_metadata_writer import write_geo_metadata
 from gttk.utils.path_helpers import find_xml_metadata_file
 from gttk.utils.script_arguments import OptimizeArguments
@@ -107,29 +112,132 @@ def software_tag(existing: Optional[str], stamp: bool = True) -> Optional[str]:
 STRIP_TARGET_BYTES = 16 * 1024 * 1024
 
 
-def _round_band_blockwise(band: gdal.Band, decimals: int, nodata: Optional[float]) -> bool:
+#: What a run says when it raised errors, and when it stops at negative ones. Constants,
+#: because the ArcGIS path counts in a script of its own, under another interpreter.
+RAISED_ERRORS = ("{raised:,} of {posts:,} errors ({share:.1%}) are too small for {setting} and could have become 0, "
+                 "which means 'no error'. They were raised to {floor:g}. {way_out} keeps them apart.")
+NEGATIVE_ERRORS = ("Negative values: {negative:,} of {posts:,}, the smallest {smallest}. An error is a standard "
+                   "deviation and cannot be negative. If {stored} stands for 'no data', name it with --nodata; "
+                   "signed differences are '-t scientific'.")
+
+
+class RoundingCount(NamedTuple):
+    """What :func:`_round_band_blockwise` did to a band."""
+    changed: bool       #: whether any value is another now
+    raised: int         #: positive values that came out below the floor, and were raised to it
+    posts: int          #: values of 0 and more; a negative value in an error raster is a hidden one
+
+
+def _strips(band: gdal.Band) -> Iterator[Tuple[int, int]]:
+    """First row and number of rows of each strip of a band.
+
+    The strips are a whole number of block rows, sized toward :data:`STRIP_TARGET_BYTES`, so
+    a 9001 x 9001 Float32 band costs about 9 MB at a time rather than the whole band twice.
+    """
+    block_rows = max(1, int((band.GetBlockSize() or [band.XSize, 1])[1]))
+    bytes_per_row = max(1, band.XSize * max(1, gdal.GetDataTypeSize(band.DataType) // 8))
+    rows = max(block_rows, (STRIP_TARGET_BYTES // bytes_per_row // block_rows) * block_rows)
+    for y in range(0, band.YSize, rows):
+        yield y, min(rows, band.YSize - y)
+
+
+def rounds_values(args: OptimizeArguments, data_type: Optional[str]) -> bool:
+    """Whether a run rounds the values to ``args.decimals``: continuous floats, stored without loss."""
+    return (args.algorithm in [CA.LZW.value, CA.DEFLATE.value, CA.ZSTD.value] and
+            args.product_type in [PT.DEM.value, PT.ERROR.value, PT.SCIENTIFIC.value] and
+            isinstance(args.decimals, int) and 'Float' in str(data_type))
+
+
+def error_floor(args: OptimizeArguments, data_type: Optional[str]) -> Optional[float]:
+    """The least a positive value may become in an error raster, or None where no value changes.
+
+    Zero means "no error" there, so a positive error must not turn into it. Rounding makes 0
+    of everything below half a step, and one step is the least it can state. LERC may move
+    any value by its tolerance, and writes a block that spans less than that as its smallest
+    value: with everything positive raised to the tolerance first, no error can reach 0.
+
+    Args:
+        args: The arguments, with their defaults resolved.
+        data_type: The data type of the band by GDAL's name.
+
+    Returns:
+        A number the band can hold. For LERC that is the tolerance or the next one above it:
+        as Float32, 0.01 is less than 0.01, and beside a 0 that is enough to become one.
+    """
+    if args.product_type != PT.ERROR.value:
+        return None
+    dtype = np.dtype(gdal_array.GDALTypeCodeToNumericTypeCode(gdal.GetDataTypeByName(str(data_type))))
+    if rounds_values(args, data_type):
+        return float(dtype.type(1 / 10 ** int(args.decimals)))  # type: ignore[arg-type]
+    if args.algorithm in LERC_ALGORITHMS and args.max_z_error:
+        if np.issubdtype(dtype, np.integer):
+            return float(math.ceil(args.max_z_error))
+        floor = dtype.type(args.max_z_error)
+        return float(floor if float(floor) >= args.max_z_error else np.nextafter(floor, dtype.type(np.inf)))
+    return None
+
+
+def raised_errors_message(args: OptimizeArguments, data_type: Optional[str]) -> str:
+    """:data:`RAISED_ERRORS` with the setting and the way out filled in, the counts still open."""
+    setting, way_out = ((f"--decimals {args.decimals}", f"--decimals {int(args.decimals) + 1}")  # type: ignore[arg-type]
+                        if rounds_values(args, data_type)
+                        else (f"LERC's --max-z-error {args.max_z_error:g}", "A smaller --max-z-error"))
+    return RAISED_ERRORS.replace('{setting}', setting).replace('{way_out}', way_out)
+
+
+def refuse_negative_errors(ds: gdal.Dataset) -> None:
+    """Stop at an error raster with negative values. NoData and masked posts do not count.
+
+    A standard deviation has none. Most often they are a NoData value that lost its tag, and
+    would count as errors in the statistics and the overviews. NoData is compared exactly, as
+    in rounding; GDAL's own minimum also skips values close to it.
+
+    Raises:
+        ProcessingStepFailedError: with their number, the smallest and the way out.
+    """
+    for index in range(1, ds.RasterCount + 1):
+        band = ds.GetRasterBand(index)
+        scale, offset, nodata = band.GetScale(), band.GetOffset(), band.GetNoDataValue()
+        negative, posts, smallest, stored = 0, 0, math.inf, None
+        for y, height in _strips(band):
+            pixels = band.ReadAsArray(0, y, band.XSize, height)
+            hidden = nodata_mask(pixels, nodata)
+            if band.GetMaskFlags() & gdal.GMF_PER_DATASET:
+                hidden |= band.GetMaskBand().ReadAsArray(0, y, band.XSize, height) == 0
+            pixels = pixels[~(hidden | np.isnan(pixels))]
+            values = pixels.astype(np.float64) * (1.0 if scale is None else scale) + (offset or 0.0)
+            posts += values.size
+            if values.size and values.min() < 0:
+                negative += np.count_nonzero(values < 0)
+                if values.min() < smallest:
+                    smallest, stored = values.min(), pixels[values.argmin()]
+        if negative:
+            name = str(stored).removesuffix('.0')       # the shortest text that reads back as the same number
+            raise ProcessingStepFailedError(NEGATIVE_ERRORS.format(
+                negative=negative, posts=posts, stored=name,
+                smallest=name if scale is None and offset is None else f"{smallest:.9g} (stored as {name})"))
+
+
+def _round_band_blockwise(band: gdal.Band, decimals: Optional[int], nodata: Optional[float],
+                          floor: Optional[float] = None) -> RoundingCount:
     """Round a float band to ``decimals`` places strip by strip, leaving NoData alone.
 
     Only finite pixels that are not the NoData value are rounded, through float64 so that
     decimals beyond the dtype's precision become a true no-op. NaN, +/-inf and the NoData
-    value never enter the arithmetic and keep their exact bit patterns. The strips are a
-    whole number of block rows, sized toward :data:`STRIP_TARGET_BYTES`, so a
-    9001 x 9001 Float32 band costs about 9 MB at a time rather than the whole band twice.
+    value never enter the arithmetic and keep their exact bit patterns.
 
-    Returns:
-        Whether any pixel changed.
+    Args:
+        band: The band, open for update.
+        decimals: Decimal places, or None to round nothing and only apply ``floor``.
+        nodata: The NoData value.
+        floor: The least a positive value may become, see :func:`error_floor`. A 0 stays 0.
 
     Raises:
         ProcessingStepFailedError: when a strip cannot be read or written back.
     """
-    xsize, ysize = band.XSize, band.YSize
-    block_rows = max(1, int((band.GetBlockSize() or [xsize, 1])[1]))
-    bytes_per_row = max(1, xsize * max(1, gdal.GetDataTypeSize(band.DataType) // 8))
-    rows = max(block_rows, (STRIP_TARGET_BYTES // bytes_per_row // block_rows) * block_rows)
-    rows = min(rows, ysize)
-    changed = False
-    for y in range(0, ysize, rows):
-        height = min(rows, ysize - y)
+    xsize = band.XSize
+    changed, raised, posts = False, 0, 0
+    for y, height in _strips(band):
         strip = band.ReadAsArray(0, y, xsize, height)
         if strip is None:
             raise ProcessingStepFailedError(f"Could not read rows {y}-{y + height} of the band for rounding.")
@@ -141,7 +249,13 @@ def _round_band_blockwise(band: gdal.Band, decimals: int, nodata: Optional[float
         if not valid.any():
             continue
         values = strip[valid]
-        rounded = np.round(values.astype(np.float64), decimals).astype(strip.dtype)
+        rounded = values if decimals is None else np.round(values.astype(np.float64), decimals).astype(strip.dtype)
+        if floor is not None:
+            least = strip.dtype.type(floor)
+            low = (values > 0) & (rounded < least)
+            posts += np.count_nonzero(values >= 0)
+            raised += np.count_nonzero(least - values[low] > 1e-6 * least)      # by more than its last bits
+            rounded = np.where(low, least, rounded)
         if np.array_equal(rounded, values):
             continue
         strip[valid] = rounded
@@ -149,7 +263,7 @@ def _round_band_blockwise(band: gdal.Band, decimals: int, nodata: Optional[float
             raise ProcessingStepFailedError(f"Could not write rows {y}-{y + height} of the band after rounding.")
         changed = True
     band.FlushCache()
-    return changed
+    return RoundingCount(changed, int(raised), int(posts))
 
 
 # --- Workspace ---
@@ -378,7 +492,7 @@ def _create_intermediate_with_mask(temp_ds: gdal.Dataset, workspace: "Workspace"
     
     return masked_ds
 
-def round_overviews(ds: gdal.Dataset, decimals: int) -> gdal.Dataset:
+def round_overviews(ds: gdal.Dataset, decimals: int, floor: Optional[float] = None) -> gdal.Dataset:
     """
     Round every overview level of every band to ``decimals`` places.
 
@@ -392,6 +506,7 @@ def round_overviews(ds: gdal.Dataset, decimals: int) -> gdal.Dataset:
     Args:
         ds: GDAL dataset with existing UNCOMPRESSED overviews
         decimals: Number of decimal places to round to
+        floor: The least a positive value may become, as for the data; see error_floor
 
     Returns:
         The same dataset, reopened so the rewritten overviews are visible.
@@ -428,7 +543,7 @@ def round_overviews(ds: gdal.Dataset, decimals: int) -> gdal.Dataset:
             if overview_band is None:
                 raise ProcessingStepFailedError(f"Overview {ovr_idx} of band {band_idx} could not be opened for rounding.")
             try:
-                _round_band_blockwise(overview_band, decimals, overview_band.GetNoDataValue())
+                _round_band_blockwise(overview_band, decimals, overview_band.GetNoDataValue(), floor)
             except (ProcessingStepFailedError, RuntimeError) as e:
                 raise ProcessingStepFailedError(
                     f"Overview {ovr_idx} of band {band_idx} could not be rounded ({e}). "
@@ -436,8 +551,9 @@ def round_overviews(ds: gdal.Dataset, decimals: int) -> gdal.Dataset:
             processed += 1
             logger.debug(f"    Rounded overview {ovr_idx} ({overview_band.XSize}x{overview_band.YSize})")
 
-    ds.FlushCache()
-    ds = None  # type: ignore[assignment]
+    # Closed outright, because the caller still holds a reference: written to by two handles,
+    # GDAL found the file corrupt when the older one closed.
+    ds.Close()
     reopened_ds = gdal.Open(filepath, gdal.GA_Update)
     if reopened_ds is None:
         raise ProcessingStepFailedError(f"Could not reopen {filepath} after rounding its overviews.")
@@ -601,14 +717,32 @@ def preprocess_geotiff(
         ds = mask_nodata_value(ds, float(target_nodata))
         target_nodata = None  # NoData is now in mask, unset the value
 
-    # --- 3. Quantize floating point data (base-10 rounding, or DISCARD_LSB bit-clearing) ---
+    # --- 3. Set Final NoData Value ---
+    # Before the next steps, which must leave it alone: --nodata can name a value that the
+    # input holds and does not tag.
+    if target_nodata is not None:
+        logger.info(f"Setting NoData value to {target_nodata}")
+        for i in range(1, ds.RasterCount + 1):
+            band = ds.GetRasterBand(i)
+            held = nodata_as_held(float(target_nodata), gdal.GetDataTypeName(band.DataType))
+            if band.GetNoDataValue() not in (None, held):
+                band.DeleteNoDataValue()        # GDAL keeps a tag that is equal at the band's precision
+            band.SetNoDataValue(held)
+    else:
+        # Explicitly unset NoData (either masked or just no NoData)
+        for i in range(1, ds.RasterCount + 1):
+            ds.GetRasterBand(i).DeleteNoDataValue()
+
+    if args.product_type == PT.ERROR.value:
+        refuse_negative_errors(ds)
+
+    # --- 4. Quantize floating point data (base-10 rounding, or DISCARD_LSB bit-clearing) ---
     # Rounding and DISCARD_LSB are mutually exclusive. When discard_lsb is set we clear low
     # mantissa bits (driver-independent -- works for COG too, and built overviews inherit it)
     # sized to stay within the requested decimal precision; otherwise we round in base-10.
-    _quantize = (args.algorithm in [CA.LZW.value, CA.DEFLATE.value, CA.ZSTD.value] and
-                 args.product_type in [PT.DEM.value, PT.ERROR.value, PT.SCIENTIFIC.value] and
-                 isinstance(args.decimals, int) and 'Float' in str(info.data_type))
-    if _quantize:
+    _quantize = rounds_values(args, info.data_type)
+    floor = error_floor(args, info.data_type)
+    if _quantize or floor is not None:
         use_lsb = getattr(args, 'discard_lsb', False)
         for i in range(1, ds.RasterCount + 1):
             band = ds.GetRasterBand(i)
@@ -629,25 +763,14 @@ def preprocess_geotiff(
             else:
                 # Strip by strip, finite non-NoData pixels only: NoData and NaN survive
                 # bit-exact, and a 9001 x 9001 band is never held twice in memory.
-                changed = _round_band_blockwise(band, int(args.decimals), band.GetNoDataValue())
-                if not changed and i == 1:
-                    logger.warning(f"--decimals {args.decimals} exceeds the precision "
-                                   f"{info.data_type} can represent at this magnitude; no "
-                                   f"rounding applied (equivalent to --decimals none).")
-
-    # --- 4. Set Final NoData Value ---
-    if target_nodata is not None:
-        logger.info(f"Setting NoData value to {target_nodata}")
-        for i in range(1, ds.RasterCount + 1):
-            # Handle NaN specially for float datasets
-            if isinstance(target_nodata, float) and np.isnan(target_nodata):
-                ds.GetRasterBand(i).SetNoDataValue(float('nan'))
-            else:
-                ds.GetRasterBand(i).SetNoDataValue(float(target_nodata))
-    else:
-        # Explicitly unset NoData (either masked or just no NoData)
-        for i in range(1, ds.RasterCount + 1):
-            ds.GetRasterBand(i).DeleteNoDataValue()
+                count = _round_band_blockwise(band, int(args.decimals) if _quantize else None,  # type: ignore[arg-type]
+                                              band.GetNoDataValue(), floor)
+                if count.raised:
+                    logger.warning(raised_errors_message(args, info.data_type).format(
+                        raised=count.raised, posts=count.posts, share=count.raised / count.posts, floor=floor))
+                if _quantize and not count.changed and i == 1:
+                    logger.warning(f"--decimals {args.decimals} changes no value: they are rounded already, or "
+                                   f"{info.data_type} holds no more digits at this magnitude; no rounding applied.")
 
     # --- 5. Transfer source metadata ---
     if metadata:

@@ -95,6 +95,14 @@ class TestTheProducersHeaderSurvives:
         assert _optimize(dem, out, software_stamp=False) == 0
         assert _tag_bytes(out, 50909) == RECORD.encode('utf-8')
 
+    @pytest.mark.parametrize('cog', [True, False], ids=['cog', 'geotiff'])
+    def test_so_does_one_that_begins_with_a_line_break(self, dem, tmp_path, cog):
+        with gdal.OpenEx(str(dem), gdal.OF_UPDATE) as ds:
+            ds.SetMetadataItem('GEO_METADATA', '\n  ' + RECORD)
+        out = tmp_path / 'product.tif'
+        assert _optimize(dem, out, software_stamp=False, cog=cog) == 0
+        assert _tag_bytes(out, 50909) == ('\n  ' + RECORD).encode('utf-8')
+
     def test_nodata_posts_keep_their_bits_and_the_rest_sits_on_the_lattice(self, dem, tmp_path):
         out = tmp_path / 'product.tif'
         assert _optimize(dem, out, software_stamp=False) == 0
