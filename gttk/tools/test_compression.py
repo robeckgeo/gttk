@@ -26,7 +26,9 @@ import csv
 import gc
 import io
 import logging
+import math
 import os
+import statistics
 import sys
 import tempfile
 import time
@@ -51,6 +53,7 @@ from gttk.utils.gdal_env import gdal_env
 from gttk.utils.log_helpers import shutdown_logger, ArcpyLogHandler
 from gttk.utils.optimize_constants import CompressionAlgorithm as CA, ProductType as PT
 from gttk.utils.path_helpers import get_geotiff_files, open_file
+from gttk.utils.performance_tracker import PerformanceTracker
 from gttk.utils.script_arguments import TestArguments, OptimizeArguments
 from gttk.utils.validate_cloud_optimized_geotiff import validate as validate_cog
 
@@ -69,8 +72,9 @@ __test__ = {}
 # --- Constants ---
 # Script Behavior
 NUM_COMPRESSION_RUNS = 1
-NUM_WARMUP_READ_ITERATIONS = 3
-NUM_MEASURED_READ_ITERATIONS = 10
+#: No further read begins after this many, or once this many seconds have gone by.
+MAX_READS = 25
+MAX_READ_SECONDS = 5
 
 # GeoTIFF Types
 TYPE_DEM: str = PT.DEM.value
@@ -115,9 +119,9 @@ COL_SIZE_MB = 'size (MB)'
 COL_SIZE_DELTA = 'size_delta (%)'
 COL_COMPRESSION_PERCENT = 'compression (%)'
 COL_IMPROVEMENT_PERCENT = 'improvement (%)'
-COL_WRITE_SPEED = 'write (Mb/CPU-sec)'
+COL_WRITE_SPEED = 'write (MB/s)'
 COL_WRITE_RATIO = 'write (ratio)'
-COL_READ_SPEED = 'read (Mb/CPU-sec)'
+COL_READ_SPEED = 'read (MB/s)'
 COL_READ_RATIO = 'read (ratio)'
 COL_COMMENT = 'comment'
 
@@ -343,10 +347,19 @@ def _call_optimize_geotiff(
     output_tif_path: Path,
     type_val: str,
     optimize_params: Dict[str, Any],
-    arc_mode: bool = False
+    arc_mode: bool = False,
+    report: bool = True
 ) -> Tuple[float, bool, str]:
-    """Calls the optimization script directly as a function."""
+    """
+    Calls the optimization script directly as a function.
+
+    Returns:
+        The seconds it took to write the file, without the comparison report; whether it was
+        written; and what went wrong.
+    """
     args = _optimize_arguments(source_tif_path, output_tif_path, type_val, optimize_params, arc_mode)
+    args.report = report
+    tracker = PerformanceTracker()
 
     logger.info(f"  Calling optimization function with args: {args}")
     
@@ -355,13 +368,12 @@ def _call_optimize_geotiff(
         if arc_mode:
             logger.info("  Running in ArcGIS mode. Delegating to optimize_compression_arc.optimize_compression (subprocess wrapper).")
             # Use the arc-specific wrapper that handles subprocess execution in OSGeo4W
-            return_code = optimize_compression_arc.optimize_compression(args)
+            return_code = optimize_compression_arc.optimize_compression(args, tracker)
         else:
              # Run normally in current process
-            return_code = optimize_compression(args)
+            return_code = optimize_compression(args, tracker)
 
-        end_time = time.perf_counter()
-        duration = end_time - start_time
+        duration = time.perf_counter() - start_time - tracker.timings.get('report_generation', 0.0)
         
         if return_code != 0:
             error_message = f"Optimization function returned non-zero exit code: {return_code}"
@@ -449,103 +461,56 @@ def _call_optimize_geotiff_multiple(
             combined_error = "Compression failed or no durations recorded for unknown reasons."
         return 0, False, combined_error
 
-def _measure_read_speed(
-    file_path: Path,
-    file_size_mb: float,
-    num_warmup_iterations: int = NUM_WARMUP_READ_ITERATIONS,
-    num_measured_iterations: int = NUM_MEASURED_READ_ITERATIONS
-) -> Tuple[float, str]:
-    """Measures GeoTIFF read speed after warm-up, returning average MB/s."""
-    if not Path(file_path).exists():
-        return 0.0, f"File not found for reading: {file_path}"
-    if file_size_mb <= 0: # Check after ensuring file_path is valid Path object
-        return 0.0, "File size is zero or negative, cannot calculate read speed."
+def _raster_size_mb(file_path: Path) -> float:
+    """Size of the pixels in MB: all bands at full resolution, without overviews and masks."""
+    ds = gdal.Open(str(file_path), gdal.GA_ReadOnly)
+    pixel_bits = sum(gdal.GetDataTypeSize(ds.GetRasterBand(i).DataType) for i in range(1, ds.RasterCount + 1))
+    return ds.RasterXSize * ds.RasterYSize * pixel_bits / 8 / (1024 * 1024)
 
-    # Warm-up iterations to get data into OS cache
-    logger.info(f"    Performing {num_warmup_iterations} warm-up read iterations for {file_path.name}...")
-    for i in range(num_warmup_iterations):
-        ds = None
-        try:
-            ds = gdal.Open(str(file_path), gdal.GA_ReadOnly)
-            if ds is None:
-                err_msg = f"GDAL.Open failed for {file_path} during warm-up iteration {i+1}."
-                logger.warning(err_msg)
-                return 0.0, err_msg
-            
-            for band_idx in range(1, ds.RasterCount + 1):
-                band = ds.GetRasterBand(band_idx)
-                if band is None:
-                    err_msg = f"GetRasterBand failed for band {band_idx} in {file_path} during warm-up iteration {i+1}."
-                    logger.warning(err_msg)
-                    return 0.0, err_msg
-                buf_xsize = min(band.XSize, 1024)
-                buf_ysize = min(band.YSize, 1024)
-                _ = band.ReadRaster(0, 0, band.XSize, band.YSize, buf_xsize=buf_xsize, buf_ysize=buf_ysize)
-        except Exception as e:
-            err_msg = f"Exception during GDAL warm-up read for {file_path} on iteration {i+1}: {e}"
-            logger.warning(err_msg)
-            return 0.0, err_msg
-        finally:
-            band = None
-            ds = None
 
-    # Now perform measured iterations
-    logger.info(f"    Measuring {num_measured_iterations} read iterations for {file_path.name}...")
-    total_read_time_seconds = 0.0
-    error_occurred_msg = None
+def _read_every_pixel(file_path: Path) -> int:
+    """
+    Reads all bands at full resolution, and returns their size in bytes.
 
-    for i in range(num_measured_iterations):
-        ds = None
-        try:
-            iter_start_time = time.perf_counter()
-            ds = gdal.Open(str(file_path), gdal.GA_ReadOnly)
-            if ds is None:
-                error_occurred_msg = f"GDAL.Open failed for {file_path} on measured iteration {i+1}."
-                logger.warning(error_occurred_msg)
-                break
+    No window ends inside a block, so each block is decoded once. One thread does it, as in most
+    programs: with all cores, the time tells more about how GDAL shares out the blocks. GDAL's cache
+    lets go of each window at once, so that its memory is used again. Fresh memory for a whole raster
+    can take longer than its codec.
+    """
+    ds = gdal.OpenEx(str(file_path), gdal.OF_RASTER, open_options=['NUM_THREADS=1'])
+    block_width, block_height = ds.GetRasterBand(1).GetBlockSize()
+    step_x = block_width * math.ceil(2048 / block_width)
+    step_y = block_height * math.ceil(256 / block_height)
+    size = 0
+    for y in range(0, ds.RasterYSize, step_y):
+        for x in range(0, ds.RasterXSize, step_x):
+            size += len(ds.ReadRaster(x, y, min(step_x, ds.RasterXSize - x), min(step_y, ds.RasterYSize - y)))
+            ds.FlushCache()
+    return size
 
-            for band_idx in range(1, ds.RasterCount + 1):
-                band = ds.GetRasterBand(band_idx)
-                if band is None:
-                    error_occurred_msg = f"GetRasterBand failed for band {band_idx} in {file_path} on measured iteration {i+1}."
-                    logger.warning(error_occurred_msg)
-                    break
-                buf_xsize = min(band.XSize, 1024)
-                buf_ysize = min(band.YSize, 1024)
-                _ = band.ReadRaster(0, 0, band.XSize, band.YSize, buf_xsize=buf_xsize, buf_ysize=buf_ysize)
-            
-            if error_occurred_msg:
-                break
 
-            iter_end_time = time.perf_counter()
-            total_read_time_seconds += (iter_end_time - iter_start_time)
+def _measure_read_speed(file_path: Path) -> Tuple[float, str]:
+    """
+    How fast a GeoTIFF is read into memory, in MB of its pixels per second, and what went wrong.
 
-        except Exception as e:
-            error_occurred_msg = f"Exception during GDAL read for {file_path} on measured iteration {i+1}: {e}"
-            logger.warning(error_occurred_msg)
-            break
-        finally:
-            band = None
-            ds = None
-
-    if error_occurred_msg:
-        # Already logged inside the loop if it's a specific GDAL error.
-        # This catches the case where the loop finishes due to error_occurred_msg.
-        return 0.0, error_occurred_msg
-
-    if num_measured_iterations == 0:
-        return 0.0, "Number of measured iterations for read speed was zero."
-    if total_read_time_seconds <= 0: # Check for non-positive total time
-         return 0.0, "Total read time was zero or negative. File might be too small or iterations too fast."
-
-    avg_read_time_seconds = total_read_time_seconds / num_measured_iterations
-    # It's highly unlikely avg_read_time_seconds would be zero if total_read_time_seconds > 0
-    # and num_measured_iterations > 0, but good to be safe.
-    if avg_read_time_seconds <= 0:
-        return 0.0, "Average read time was zero or negative."
-        
-    read_speed_mb_s = file_size_mb / avg_read_time_seconds
-    return read_speed_mb_s, ""
+    A first pass over the bytes of the file brings it into the file cache, so that the disk plays no
+    part. The middle one of several reads counts, because other programs disturb some of them.
+    """
+    logger.info(f"    Reading every pixel of {file_path.name}, at most {MAX_READS} times...")
+    try:
+        with open(file_path, 'rb') as file:
+            while file.read(16 * 1024 * 1024):
+                pass
+        seconds: List[float] = []
+        while len(seconds) < MAX_READS and sum(seconds) < MAX_READ_SECONDS:
+            start_time = time.perf_counter()
+            size = _read_every_pixel(file_path)
+            seconds.append(time.perf_counter() - start_time)
+        return _calculate_speed(size / (1024 * 1024), statistics.median(seconds)), ""
+    except Exception as e:
+        problem = f"Could not read all of {file_path}: {e}"
+        logger.warning(problem)
+        return 0.0, problem
 
 
 @dataclass
@@ -629,11 +594,16 @@ def _get_geotiff_metadata(filepath: Path) -> GeoTiffMetadata:
     return metadata
 
 
-def _calculate_speed(file_size_mb: float, time_seconds: float) -> float:
-    """Calculates speed in MB/s. Returns 0 if time_seconds is 0 or None."""
+def _calculate_speed(raster_mb: float, time_seconds: float) -> float:
+    """
+    Calculates speed in MB/s. Returns 0 if time_seconds is 0 or None.
+
+    The size is that of the pixels, not of the file. Otherwise a codec that compresses better
+    would look slower, and a ratio of two speeds would not be one of two times.
+    """
     if not time_seconds or time_seconds <= 0: # Ensure time is positive
         return 0.0
-    return file_size_mb / time_seconds
+    return raster_mb / time_seconds
 
 # --- Main Processing Logic ---
 
@@ -943,6 +913,12 @@ def _process_geotiff_for_metrics(
         if not args.optimize_script_path:
             raise OptimizationError("Optimization script path is not set")
         assert args.optimize_script_path is not None, "optimize_script_path must be set"
+        # The first file that a process writes takes longer than the next ones: twice as long for a
+        # small raster, a quarter longer for one of 400 MB. All ratios rest on this file, so it is
+        # written once before the clock counts.
+        _call_optimize_geotiff(
+            source_path, output_path, file_type, processing_params, args.arc_mode or False, report=False
+        )
         write_duration_s, success, call_error_msg = _call_optimize_geotiff_multiple(
             source_path, output_path, file_type, processing_params, args.arc_mode or False
         )
@@ -981,9 +957,9 @@ def _process_geotiff_for_metrics(
             metrics.compression_pct = calculate_compression_efficiency(str(output_path), debug=True)
             metrics.size_mb = output_path.stat().st_size / (1024 * 1024)
             if is_baseline or write_duration_s > 0 :
-                 metrics.write_speed_mb_s = _calculate_speed(metrics.size_mb, write_duration_s)
+                 metrics.write_speed_mb_s = _calculate_speed(_raster_size_mb(output_path), write_duration_s)
             
-            read_speed, read_err = _measure_read_speed(output_path, metrics.size_mb)
+            read_speed, read_err = _measure_read_speed(output_path)
             if read_err:
                 metrics.processing_error_msg += f"ReadError: {read_err}; "
                 metrics.read_speed_mb_s = 0.0 # Indicate error
@@ -1130,7 +1106,7 @@ def _process_original_source_file(source_file: Path, args: TestArguments, excel_
 
     # Measure read speed for original source
     if original_metrics.size_mb and original_metrics.size_mb > 0:
-        read_speed, read_err = _measure_read_speed(source_file, original_metrics.size_mb)
+        read_speed, read_err = _measure_read_speed(source_file)
         if read_err:
             original_metrics.processing_error_msg += f"ReadError: {read_err}; "
             original_metrics.read_speed_mb_s = 0.0

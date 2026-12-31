@@ -365,12 +365,14 @@ Compression Test reports benchmark multiple compression settings - chosen based 
 
 - Test parameters for each compression configuration
 - File size metrics (original size, compressed size, compression ratio)
-- Write performance (speed at which file is written to disk)
-- Read performance (speed at which file is loaded into RAM memory)
+- Write performance (how fast `gttk optimize` makes the file, without its comparison report)
+- Read performance (how fast one thread decodes every pixel at full resolution, once the file is in memory)
 - Compression efficiency rankings
 - Recommended optimal settings
 
 File Size and Compression sections also include a `Delta (%)` column, which is the value relative to the original file. This apples-to-apples comparison helps to determine whether any compression configurations provide a substantial benefit, or the original file is good enough to keep unchanged.
+
+Both speeds are megabytes of *uncompressed* pixels per second, so they depend on the time alone and not on how small the file became. The `Ratio` columns compare them with the uncompressed reference: 0.5 means that it took twice as long. Run the test on a computer that has little else to do, because writing uses all of its cores. Each file is written only once, so a difference of 10% between two write speeds can be chance. Workbooks made before version 0.14.0 measured something else, and their speeds cannot be compared with these.
 
 #### Command-Line Arguments
 
@@ -424,6 +426,8 @@ gttk test -i ortho.tif -c custom_params.csv
 
 #### Example Reports
 
+The speeds in both workbooks are medians of three runs on a laptop with eight cores.
+
 **1. [Pix4DMapper_ebee_ortho_test.xlsx](example_reports/Pix4DMapper_ebee_ortho_test.xlsx)**
 
 **Description**: Pix4DMapper orthomosaic processed from ebee drone imagery
@@ -431,9 +435,9 @@ gttk test -i ortho.tif -c custom_params.csv
 - Removing the predictor (1=None) reduced the compression by 20%.
 - DEFLATE and ZSTD increase efficiency ~20%, but the lossless predictive algorithms don't come close to JPEG and JXL!
 - Visually lossless (Quality=90) JPEG with YCbCr colorspace is 85.5% more efficient than LZW (92.4% total).
-- Visually lossless JXL is 89.1% more efficient than LZW (95.5% total).
-- True JXL lossless is still twice as efficient as LZW (80.7% total).
-- In this example, JXL is ~25% more efficient than JPEG with fewer visual artifacts but significantly lower read speed.
+- Visually lossless JXL is 89.1% more efficient than LZW (94.2% total).
+- True JXL lossless is still twice as efficient as LZW (75.1% total).
+- In this example, JXL is ~25% more efficient than JPEG with fewer visual artifacts, but takes 2.8 times as long to write and 4.7 times as long to read. Lossless JXL is by far the slowest: about 30 milliseconds to decode a tile of 512 x 512 pixels.
 
 **2. [USGS_1M_11_x33y541_WA_NorthCentral_2021_B21_test.xlsx](example_reports/USGS_1M_11_x33y541_WA_NorthCentral_2021_B21_test.xlsx)**
 
@@ -441,11 +445,11 @@ gttk test -i ortho.tif -c custom_params.csv
 
 - Changing from LZW (the input algorithm) to DEFLATE reduced file size by ~20%.
 - Changing Predictor from 3 (Floating-point) to 2 (Horizontal differencing) after rounding to 1 cm reduced it by another ~20%.
-- Using Predictor 2 *without* rounding increased file size by ~10%, indicating Predictor 3 is better for full-precision data.
-- ZSTD is ~3% more efficient than DEFLATE and loads faster into memory.
+- Using Predictor 2 *without* rounding increased file size by 13 to 20%, indicating Predictor 3 is better for full-precision data.
+- ZSTD is 2 to 8% more efficient than DEFLATE and loads 12 to 60% faster into memory.
 - Lossless LERC (Max Z Error = 0) achieves only ~5% compression, making it the least efficient algorithm.
-- Controlled lossly LERC with 1 cm precision (Max Z Error = 0.01) achieves the highest compression at ~75% (55% improvement over unrounded LZW).
-- While DEFLATE is slower to read/write, this difference has no performance impact in GIS browsers with tiled COGs as each tile loads in milliseconds on modern processors.
+- Controlled lossy LERC with 1 cm precision (Max Z Error = 0.01) achieves the highest compression at ~75% (55% improvement over unrounded LZW). It also loads more than twice as fast as DEFLATE and ZSTD, and takes no longer to write than an uncompressed file.
+- LZW is the slowest to read, followed by DEFLATE. This difference has no performance impact in GIS browsers with tiled COGs, as even LZW decodes a tile of 512 x 512 pixels in less than 3 milliseconds on a modern processor.
 
 ---
 
@@ -860,7 +864,7 @@ gttk optimize -i input.tif -o output.tif -t dem -a DEFLATE -s EPSG:5703 --predic
 ```
 
 - **Strengths**: Good compression, widely supported, stable
-- **Weaknesses**: Slower than LZW/ZSTD, less efficient than ZSTD/LERC
+- **Weaknesses**: Slower to read and less efficient than ZSTD/LERC
 - **Use Case**: General-purpose lossless compression with broad compatibility (the default)
 
 *LZW (Lempel-Ziv-Welch):*
@@ -870,7 +874,7 @@ gttk optimize -i input.tif -o output.tif -t dem -a LZW -s EPSG:5703 --predictor=
 ```
 
 - **Strengths**: Lossless, widely supported, predictable performance
-- **Weaknesses**: Less efficient than DEFLATE/ZSTD, slower than ZSTD
+- **Weaknesses**: Less efficient than DEFLATE/ZSTD, and slower to read than both
 - **Use Case**: Legacy software compatibility required
 
 *ZSTD (ZStandard):*
@@ -879,7 +883,7 @@ gttk optimize -i input.tif -o output.tif -t dem -a LZW -s EPSG:5703 --predictor=
 gttk optimize -i input.tif -o output.tif -t dem -a ZSTD -s EPSG:5703 --predictor=3
 ```
 
-- **Strengths**: Excellent compression, very fast, flexible compression levels (1-22)
+- **Strengths**: Excellent compression, fast to read, flexible compression levels (1-22)
 - **Weaknesses**: May not be supported in legacy software
 - **Use Case**: Recommended for elevation/scientific data when software supports it
 
@@ -897,7 +901,7 @@ gttk optimize -i input.tif -o output.tif -t dem -a LERC -s EPSG:5703 --max-z-err
 gttk optimize -i classes.tif -o classes_lerc.tif -t thematic -a LERC
 ```
 
-- **Strengths**: Excellent compression for floating-point data, quantifiable error tolerance
+- **Strengths**: Excellent compression for floating-point data, quantifiable error tolerance, fast to read and write
 - **Weaknesses**: Not supported in all legacy software, not optimal for integer data
 - **Use Case**: Floating-point scientific data where controlled precision loss is acceptable
 - **Availability**: `dem`, `error`, `scientific`, and `thematic`. Esri writes lossless LERC

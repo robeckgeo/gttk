@@ -69,6 +69,19 @@ All notable changes to this project will be documented in this file.
   original. A **16-bit image that stays below 16384** gets a warning: JXL judges an error against the
   whole range, so an image of 11 bits is nearly black to it. At quality 90 the values of a test image
   changed by 6.3% of their range on average, against 1.1% with all 16 bits in use
+- **The speeds of `gttk test` compare codecs.** Four faults kept them from it. The comparison report
+  was part of the write time, 30 to 69% of it for an elevation model of 10,012 x 10,012 pixels. A
+  speed was the size of the *compressed* file divided by the time, so the better a codec compressed,
+  the slower it looked. The read test decoded a small overview, but counted the whole file. And the
+  uncompressed reference, on which all ratios rest, was the first file to be written, which takes up
+  to twice as long as the next ones. Both speeds are now megabytes of uncompressed pixels per second,
+  so a ratio of 0.5 means twice the time; the read test decodes every pixel; and the reference is
+  written once before the clock counts. The columns say `MB/s` instead of `Mb/CPU-sec`. Sizes and
+  accuracy were right all along, but **speeds in older workbooks cannot be compared with new ones**.
+  Both example workbooks are made again, and the README says what they show: ZSTD reads faster than
+  DEFLATE, DEFLATE faster than LZW, and LERC is the fastest to read and to write
+- **The workbooks of `gttk test`** no longer carry the document properties of an Office add-in. They
+  were in the template, and every workbook inherited them
 - **`gttk test --csv-params`**, and the same choice in the ArcGIS dialog, failed in every run. The
   table can come straight from Excel, an empty cell means the default, and a mistake is reported with
   its line before the first test runs

@@ -1,6 +1,6 @@
 # GeoTIFF Toolkit - Testing Guide
 
-**Status**: ✅ **2,623 tests** | **Doctests enabled** | **Production Ready**
+**Status**: ✅ **2,639 tests** | **Doctests enabled** | **Production Ready**
 
 This guide provides comprehensive information about testing GTTK (GeoTIFF ToolKit).
 
@@ -47,12 +47,12 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 2,623
+- **Total Tests**: 2,639
 - **Success Rate**: 100%
 - **Test Categories**:
-  - Unit Tests: 2,021 tests (models, processors, extractors, formatters, utilities)
+  - Unit Tests: 2,022 tests (models, processors, extractors, formatters, utilities)
   - Doctests: 130 (121 in `gttk/`, 9 in `tests/`)
-  - Integration Tests: 388 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
+  - Integration Tests: 403 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
   - E2E Tests: 71 tests (CLI commands)
   - Benchmark smoke tests: 13 tests (every statistics benchmark, once at 256×256)
 
@@ -105,7 +105,7 @@ tests/
 │   ├── fake_osgeo4w.py                          # An OSGeo4W-shaped tree over the conda tools (POSIX)
 │   ├── mock_geotiff_factory.py                  # MockGeoTIFF generator
 │   └── statistics_helpers.py                    # Statistics test utilities
-├── unit/                                        # Unit tests (2,021)
+├── unit/                                        # Unit tests (2,022)
 │   ├── test_data_models.py                      # Data classes; a comparison has the columns of both files (135)
 │   ├── test_cli_help.py                         # Rendered command-line help (102)
 │   ├── test_readme_option_tables.py             # README option tables pinned to the parser (14)
@@ -166,11 +166,11 @@ tests/
 │   ├── test_histogram_generator.py              # Histograms render headless and pick no backend (2)
 │   ├── test_logging_hygiene.py                  # Nothing logs through the root logger, nothing prints (3)
 │   ├── test_encoding_hygiene.py                 # Every text read and write names its encoding; the PAM sidecar is bytes (4)
-│   ├── test_shipped_resources.py                # Every icon asked for ships; nothing ships unasked (3)
+│   ├── test_shipped_resources.py                # Every icon asked for ships; nothing ships unasked, nor hidden in a workbook (4)
 │   ├── test_custom_vertical_datum_storage.py    # Vertical datum without an EPSG code (1)
 │   ├── test_compare_compression.py              # compare releases both datasets on every path, and shows the unit, predictor and tolerance of both (11)
 │   └── test_statistics_nodata_warnings.py       # An unreadable per-band NoData is reported (1)
-├── integration/                                 # Integration tests (388)
+├── integration/                                 # Integration tests (403)
 │   ├── test_validation_integration.py           # End-to-end validation workflows (24)
 │   ├── test_installed_wheel.py                  # GTTK works from an installed wheel (6)
 │   ├── test_metadata_workflow.py                # Metadata extraction workflows (13)
@@ -187,6 +187,7 @@ tests/
 │   ├── test_jxl_images.py                       # JXL keeps floating-point values, and warns of 16-bit images that are dark to it (16)
 │   ├── test_incomplete_output.py                # An output with tiles that are missing or cut off fails (20)
 │   ├── test_report_text.py                      # A raster whose every text is markup, through every kind of report (10)
+│   ├── test_benchmark_speeds.py                 # The speeds of `gttk test` compare times, without the report, over every pixel (15)
 │   ├── test_concurrent_optimize.py              # Two runs on two threads give the sequential outputs (5)
 │   ├── test_statistics_blocked_path.py          # Block-based statistics (9)
 │   └── test_statistics_native_dtype.py          # Native dtype statistics (9)

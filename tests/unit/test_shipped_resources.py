@@ -17,8 +17,13 @@ direction. The PAM section asked for ``aux`` while the file that draws it is ``p
 so every metadata report logged a missing icon and showed none; and twenty files -- a set
 of GUI glyphs for an application this repository does not contain, PNG favicon tiles, an
 ``.ico`` and an unreferenced menu icon -- shipped in the wheel for nothing.
+
+The workbook template shipped something unasked as well: the document properties of an Office
+add-in, which every workbook of ``gttk test`` inherited. The sheet does not show them, and
+saving the template on a computer with such an add-in brings them back.
 """
 
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -28,7 +33,9 @@ from gttk.utils.validation import models as validation_models
 
 pytestmark = pytest.mark.unit
 
-ICONS = Path(__file__).resolve().parents[2] / 'gttk' / 'resources' / 'icons'
+ROOT = Path(__file__).resolve().parents[2]
+ICONS = ROOT / 'gttk' / 'resources' / 'icons'
+TEMPLATE = ROOT / 'gttk' / 'resources' / 'templates' / 'test_compression_template.xlsx'
 #: HtmlReportFormatter(report_type=...) as the three tools construct it.
 REPORT_TYPES = ('metadata', 'comparison', 'validation')
 #: The project mark. Nothing in the package renders it; the documentation does.
@@ -62,3 +69,15 @@ def test_nothing_ships_that_nothing_asks_for():
                 | {f'svg/favicon/{kind}{suffix}.svg' for kind in REPORT_TYPES for suffix in ('', '_white')}
                 | {PROJECT_MARK})
     assert shipped() == expected
+
+
+def test_no_workbook_carries_the_properties_of_an_add_in():
+    workbooks = [*TEMPLATE.parent.glob('*.xlsx'), *(ROOT / 'example_reports').glob('*.xlsx')]
+    assert TEMPLATE in workbooks
+    hidden = {}
+    for path in workbooks:
+        with zipfile.ZipFile(path) as workbook:
+            parts = [name for name in workbook.namelist() if name.startswith(('customXml/', 'docProps/custom'))]
+        if parts:
+            hidden[path.name] = parts
+    assert hidden == {}

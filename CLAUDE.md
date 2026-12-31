@@ -111,7 +111,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-2623 tests total (2021 unit, 388 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
+2639 tests total (2022 unit, 403 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests
@@ -202,8 +202,9 @@ Reports show the text of a file and never run it:
 - `test_markdown_formatter.py` - `literal()`, `code_block()` and the XML table: any mixture of markup reads as it stands in the file, in HTML and in Markdown; a comment does not hide an XML record
 - `test_report_text.py` (integration) - a raster whose every text is markup, through `read`, `compare` and `validate`: no foreign element, every text visible, nothing loaded from outside; a banner does not stay on for the next report
 
-Test cases of `gttk test`:
+Test cases and speeds of `gttk test`:
 - `test_benchmark_cases.py` - the built-in cases can all run; a table in every form that Excel saves; a mistake is reported with its line before the first run
+- `test_benchmark_speeds.py` (integration) - a ratio of speeds is one of times, whatever the size of the file; neither the report, in both optimize paths, nor the slow first write is on the clock; the read test decodes every pixel once, with one thread, and uses its memory again
 
 Product headers and exit status:
 - `test_product_header.py` (integration) - a producer's `TIFFTAG_SOFTWARE` survives `--software-stamp False`, the input's GEO_METADATA arrives byte for byte, a `--geo-metadata` record is embedded readable and C14N-equal, NoData posts keep their bits through rounding
@@ -225,7 +226,7 @@ Statistics accuracy:
 Packaging coverage:
 - `test_dependency_manifests.py` - `pyproject.toml`, `requirements.txt` and `environment.yml` agree with what `gttk/` imports
 - `test_installed_wheel.py` - the wheel built from what git ships works from a scratch virtual environment
-- `test_shipped_resources.py` - every icon a report can ask for ships, and nothing ships that nothing asks for
+- `test_shipped_resources.py` - every icon a report can ask for ships, and nothing ships that nothing asks for; no workbook carries the document properties of an Office add-in, which saving the template on a computer with one brings back
 
 Documentation coverage:
 - `test_developer_guide.py` - runs DEVELOPER.md's two worked examples straight out of the markdown
