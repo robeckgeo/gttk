@@ -1,6 +1,6 @@
 # GeoTIFF Toolkit - Testing Guide
 
-**Status**: ✅ **2,639 tests** | **Doctests enabled** | **Production Ready**
+**Status**: ✅ **2,652 tests** | **Doctests enabled** | **Production Ready**
 
 This guide provides comprehensive information about testing GTTK (GeoTIFF ToolKit).
 
@@ -47,10 +47,10 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 2,639
+- **Total Tests**: 2,652
 - **Success Rate**: 100%
 - **Test Categories**:
-  - Unit Tests: 2,022 tests (models, processors, extractors, formatters, utilities)
+  - Unit Tests: 2,035 tests (models, processors, extractors, formatters, utilities)
   - Doctests: 130 (121 in `gttk/`, 9 in `tests/`)
   - Integration Tests: 403 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
   - E2E Tests: 71 tests (CLI commands)
@@ -105,7 +105,7 @@ tests/
 │   ├── fake_osgeo4w.py                          # An OSGeo4W-shaped tree over the conda tools (POSIX)
 │   ├── mock_geotiff_factory.py                  # MockGeoTIFF generator
 │   └── statistics_helpers.py                    # Statistics test utilities
-├── unit/                                        # Unit tests (2,022)
+├── unit/                                        # Unit tests (2,035)
 │   ├── test_data_models.py                      # Data classes; a comparison has the columns of both files (135)
 │   ├── test_cli_help.py                         # Rendered command-line help (102)
 │   ├── test_readme_option_tables.py             # README option tables pinned to the parser (14)
@@ -128,7 +128,7 @@ tests/
 │   ├── test_statistics_type_utilities.py        # Native dtype utilities (32)
 │   ├── test_import_side_effects.py              # Importing GTTK leaves the host process alone; thread-local settings (50)
 │   ├── test_discard_lsb.py                      # DISCARD_LSB decimals-to-bits helper (30)
-│   ├── test_benchmark_cases.py                  # The test cases of `gttk test`: built in, or from a table saved by Excel (34)
+│   ├── test_benchmark_cases.py                  # The test cases of `gttk test`: built in, or from a table saved by Excel, whose notes reach the workbook (47)
 │   ├── test_report_formatters.py                # Report formatting (32)
 │   ├── test_validation_loader.py                # TOML rule loading, in name order (40)
 │   ├── test_mock_factory.py                     # MockGeoTIFF factory itself (27)

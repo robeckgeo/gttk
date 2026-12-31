@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A note in the `comment` column** of a `gttk test --csv-params` table reaches the workbook, and so
+  does one in a table that the ArcGIS dialog uses. It was read and then dropped. It stands in the last
+  column as it was written, before what went wrong with the case, if anything did. A row with more
+  cells than the header is now reported as a mistake, with its line: a note with a comma in it needs
+  quotes, and without them the rest of the row was ignored without a word
+
 ## [0.14.0] - 2026-12-31
 
 ### Added

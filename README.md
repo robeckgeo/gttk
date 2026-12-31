@@ -397,17 +397,18 @@ Both speeds are megabytes of *uncompressed* pixels per second, so they depend on
 `--csv-params` takes a CSV file, as Excel saves it, with one test case per row:
 
 ```csv
-type,algorithm,level,predictor,decimals,max_z_error,vertical_srs
-dem,DEFLATE,9,2,2,,EPSG:5703
-dem,ZSTD,15,3,none,,EPSG:5703
-dem,LERC_ZSTD,,,,0.01,EPSG:5703
+type,algorithm,level,predictor,decimals,max_z_error,vertical_srs,comment
+dem,DEFLATE,9,2,2,,EPSG:5703,"our setting so far, for comparison"
+dem,ZSTD,15,3,none,,EPSG:5703,all decimals
+dem,LERC_ZSTD,,,,0.01,EPSG:5703,
 ```
 
 `type` and `algorithm` are required, and a `dem` needs its `vertical_srs`. The other columns are
 `level`, `predictor`, `decimals`, `max_z_error`, `quality`, `nodata`, `tile_size`, `cog` and
-`overviews`, with the meaning of the options of `gttk optimize`, and `comment` for notes. An empty
-cell leaves the default in place. A mistake in the table is reported with its line before the first
-test runs.
+`overviews`, with the meaning of the options of `gttk optimize`, and `comment` for a note, which
+appears in the last column of the workbook. A text with a comma in it needs quotes, as Excel writes
+them. An empty cell leaves the default in place. A mistake in the table is reported with its line
+before the first test runs.
 
 #### Example Usage
 

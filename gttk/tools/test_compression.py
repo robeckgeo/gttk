@@ -28,6 +28,7 @@ import io
 import logging
 import math
 import os
+import re
 import statistics
 import sys
 import tempfile
@@ -614,6 +615,8 @@ def _checked_case(row: Dict[Any, Any]) -> Dict[str, str]:
     Raises:
         ValueError: The row names something unknown, or settings that cannot go together.
     """
+    if any(text.strip() for text in row.get(None, [])):
+        raise ValueError("the row has more cells than the header. Put a text that contains the separator in quotes")
     case = {column: text.strip() for column, text in row.items() if column and isinstance(text, str) and text.strip()}
     if not case:
         return case
@@ -774,7 +777,7 @@ class ExcelWriter:
                     value = '✅ Yes' if bool(raw_value) else '❎ No'
             else:
                 # Coerce simple numeric strings to numbers; keep as-is on failure
-                if isinstance(raw_value, str):
+                if isinstance(raw_value, str) and column_name != COL_COMMENT:
                     try:
                         v = raw_value.strip()
                         if v:
@@ -788,7 +791,13 @@ class ExcelWriter:
 
             cell = self.worksheet.cell(row=self.current_row, column=col_idx)
             cell_eff = self._get_merge_anchor(cell)
-            cast(Any, cell_eff).value = value
+            if isinstance(value, str):
+                # Excel shows no line breaks here, openpyxl refuses other control characters and
+                # takes a text such as "=> best" for a formula, with which Excel opens no workbook.
+                cast(Any, cell_eff).value = re.sub(r'[\x00-\x1f]+', ' ', value)
+                cast(Any, cell_eff).data_type = 's'
+            else:
+                cast(Any, cell_eff).value = value
 
         self.current_row += 1
 
@@ -1084,7 +1093,8 @@ def _format_output_row(
         if not error_accumulator:
             error_accumulator = "Processing failed, metrics unavailable."
     
-    row[COL_COMMENT] = error_accumulator.strip()
+    # The note of the test case, then what went wrong
+    row[COL_COMMENT] = '; '.join(filter(None, [params.get(COL_COMMENT), error_accumulator.strip()]))
     return row
 
 

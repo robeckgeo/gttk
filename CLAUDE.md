@@ -111,7 +111,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-2639 tests total (2022 unit, 403 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
+2652 tests total (2035 unit, 403 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests
@@ -203,7 +203,7 @@ Reports show the text of a file and never run it:
 - `test_report_text.py` (integration) - a raster whose every text is markup, through `read`, `compare` and `validate`: no foreign element, every text visible, nothing loaded from outside; a banner does not stay on for the next report
 
 Test cases and speeds of `gttk test`:
-- `test_benchmark_cases.py` - the built-in cases can all run; a table in every form that Excel saves; a mistake is reported with its line before the first run
+- `test_benchmark_cases.py` - the built-in cases can all run; a table in every form that Excel saves; a mistake is reported with its line before the first run; a note reaches the workbook as it was written
 - `test_benchmark_speeds.py` (integration) - a ratio of speeds is one of times, whatever the size of the file; neither the report, in both optimize paths, nor the slow first write is on the clock; the read test decodes every pixel once, with one thread, and uses its memory again
 
 Product headers and exit status:

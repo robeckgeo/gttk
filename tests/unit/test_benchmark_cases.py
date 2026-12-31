@@ -13,13 +13,16 @@ The test cases of `gttk test`: the built-in ones, and a CSV of the user's own.
 
 A CSV comes out of Excel, a script or an editor. Each of them writes the same table a little
 differently, and none of that may change a setting without a word. What the table gets wrong
-is reported with its line before the first of many runs, not after the last good one.
+is reported with its line before the first of many runs, not after the last good one. What it
+says for the reader, in the column `comment`, reaches the workbook.
 """
 
+import csv
 import logging
 from pathlib import Path
 
 import pytest
+from openpyxl import load_workbook
 
 import gttk.tools.test_compression as tc
 from gttk.utils.exceptions import CSVLoadError
@@ -83,6 +86,7 @@ class TestWaysToSaveATable:
         ('spaces after the commas', lambda text: text.replace(',', ', ')),
         ('spaces before the commas', lambda text: text.replace(',', ' ,')),
         ('blank lines', lambda text: text.replace('\n', '\n\n')),
+        ('more empty cells than columns', lambda text: text.replace(',\n', ',,,\n')),
         ('capitals', lambda text: text.replace('dem', 'DEM').replace('error,L', 'Error,L').replace('type', 'Type')),
         ('small letters', lambda text: text.replace('DEFLATE', 'deflate').replace('LERC', 'Lerc')),
         ('quotes', lambda text: text.replace('dem', '"dem"').replace('none', '"none"')),
@@ -113,6 +117,42 @@ def test_two_columns_are_enough(tmp_path):
     assert [settings(case)[name] for name in ('level', 'tile_size', 'cog', 'overviews')] == [6, 512, True, True]
 
 
+class TestANote:
+    """A free text for whoever reads the workbook. It was read, checked and dropped."""
+
+    @staticmethod
+    def in_the_workbook(tmp_path, note, problem=''):
+        """The last cell of a case that has this note in its table, and that ran into this problem."""
+        with (tmp_path / 'cases.csv').open('w', encoding='utf-8', newline='') as file:
+            csv.writer(file).writerows([['type', 'algorithm', 'comment'], ['error', 'ZSTD', note]])
+        case, = tc._read_test_cases_from_csv(tmp_path / 'cases.csv')
+        result, reference = (tc.TestResultMetrics(size_mb=size, write_speed_mb_s=1.0, read_speed_mb_s=1.0) for size in (1.0, 2.0))
+        result.success_flag, result.processing_error_msg = not problem, problem
+        writer = tc.ExcelWriter(tmp_path / 'out.xlsx')
+        writer.write_row(tc._format_output_row('in_error_aZSTD.tif', case, result, reference, 2.0, 50.0))
+        writer.save()
+        return load_workbook(tmp_path / 'out.xlsx').active.cell(3, len(tc.OUTPUT_COLUMNS))
+
+    @pytest.mark.parametrize('note', [
+        'smaller, but slow', '=> best', '007', 'nan', '#N/A', 'prueba \u00f1'],
+        ids=['a comma', 'no formula', 'no number', 'nor this one', 'no error', 'another language'])
+    def test_reaches_the_workbook_as_it_was_written(self, tmp_path, note):
+        cell = self.in_the_workbook(tmp_path, note)
+        assert (cell.value, cell.data_type) == (note, 's')
+
+    @pytest.mark.parametrize('note, problem, text', [
+        ('a note', 'It failed.', 'a note; It failed.'), ('', 'It failed.', 'It failed.'), ('', '', None)],
+        ids=['both', 'no note', 'neither'])
+    def test_comes_before_what_went_wrong(self, tmp_path, note, problem, text):
+        assert self.in_the_workbook(tmp_path, note, problem).value == text
+
+    @pytest.mark.parametrize('note, text', [
+        ('two\r\nlines', 'two lines'), ('pasted\x0bfrom a letter', 'pasted from a letter')], ids=['line break', 'control character'])
+    def test_stands_in_one_line(self, tmp_path, note, text):
+        """Excel would show 'twolines'. A control character would end the run, with the first case computed."""
+        assert self.in_the_workbook(tmp_path, note).value == text
+
+
 class TestWhatATableGetsWrong:
 
     @pytest.mark.parametrize('row, words', [
@@ -125,6 +165,7 @@ class TestWhatATableGetsWrong:
         ('error,DEFLATE,,,,,,,,maybe,', ['line 3', "cog 'maybe'"]),
         ('dem,DEFLATE,,,,,,,,,', ['line 3', 'Vertical SRS']),
         ('dem,JPEG,,,,,,EPSG:5703,,,', ['line 3', 'imagery']),
+        ('image,JPEG,,,,,,,,,,smaller, but slow', ['line 3', 'more cells', 'quotes']),
     ])
     def test_is_reported_with_its_line_before_anything_runs(self, tmp_path, row, words):
         header, first = PLAIN.splitlines()[:2]

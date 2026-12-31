@@ -68,8 +68,8 @@ class TestTestCommand:
         """The user's own test cases, with the byte order mark, line ends and empty cells of Excel."""
         input_file, table, output_file = tmp_path / 'in.tif', tmp_path / 'cases.csv', tmp_path / 'out.xlsx'
         MockGeoTIFF(width=128, height=128, data_type=gdal.GDT_Float32, crs='EPSG:32610').save_to_file(input_file)
-        table.write_bytes(('\ufefftype,algorithm,level,predictor,decimals,max_z_error,tile_size,cog,overviews\r\n'
-                           'error,zstd,,,,,,,\r\nscientific,LERC_ZSTD,,,,0.01,256,False,TRUE\r\n,,,,,,,,\r\n'
+        table.write_bytes(('\ufefftype,algorithm,level,predictor,decimals,max_z_error,tile_size,cog,overviews,comment\r\n'
+                           'error,zstd,,,,,,,,"smaller, but slow"\r\nscientific,LERC_ZSTD,,,,0.01,256,False,TRUE,\r\n,,,,,,,,,\r\n'
                            ).encode('utf-8'))
 
         result = subprocess.run([
@@ -79,8 +79,8 @@ class TestTestCommand:
         assert result.returncode == 0, result.stdout + result.stderr
         sheet = load_workbook(output_file).active
         rows = [dict(zip(OUTPUT_COLUMNS, (cell.value for cell in row))) for row in sheet.iter_rows(min_row=3, max_row=12)]
-        tested = [(row['type'], row['algorithm']) for row in rows if row['algorithm'] not in (None, 'NONE')]
-        assert tested == [('error', 'ZSTD'), ('scientific', 'LERC_ZSTD')]
+        tested = [(row['type'], row['algorithm'], row['comment']) for row in rows if row['algorithm'] not in (None, 'NONE')]
+        assert tested == [('error', 'ZSTD', 'smaller, but slow'), ('scientific', 'LERC_ZSTD', None)]
         assert all(isinstance(row['size (MB)'], (int, float)) for row in rows if row['algorithm'])
 
     def test_test_missing_input(self):
