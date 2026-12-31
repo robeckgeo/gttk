@@ -226,7 +226,7 @@ Statistics accuracy:
 Packaging coverage:
 - `test_dependency_manifests.py` - `pyproject.toml`, `requirements.txt` and `environment.yml` agree with what `gttk/` imports
 - `test_installed_wheel.py` - the wheel built from what git ships works from a scratch virtual environment
-- `test_shipped_resources.py` - every icon a report can ask for ships, and nothing ships that nothing asks for; no workbook carries the document properties of an Office add-in, which saving the template on a computer with one brings back
+- `test_shipped_resources.py` - every icon a report can ask for ships, and nothing ships that nothing asks for; no workbook tells where it was saved (folder, printer, document properties of an Office add-in), all of which Excel writes again when it saves the template
 
 Documentation coverage:
 - `test_developer_guide.py` - runs DEVELOPER.md's two worked examples straight out of the markdown

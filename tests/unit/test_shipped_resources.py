@@ -19,8 +19,9 @@ of GUI glyphs for an application this repository does not contain, PNG favicon t
 ``.ico`` and an unreferenced menu icon -- shipped in the wheel for nothing.
 
 The workbook template shipped something unasked as well: the document properties of an Office
-add-in, which every workbook of ``gttk test`` inherited. The sheet does not show them, and
-saving the template on a computer with such an add-in brings them back.
+add-in, which every workbook of ``gttk test`` inherited, the settings of a printer and the
+folder that it was saved in. The sheet shows none of them, and Excel writes them again when it
+saves the template.
 """
 
 import zipfile
@@ -71,13 +72,17 @@ def test_nothing_ships_that_nothing_asks_for():
     assert shipped() == expected
 
 
-def test_no_workbook_carries_the_properties_of_an_add_in():
+def test_no_workbook_tells_where_it_was_saved():
     workbooks = [*TEMPLATE.parent.glob('*.xlsx'), *(ROOT / 'example_reports').glob('*.xlsx')]
     assert TEMPLATE in workbooks
-    hidden = {}
+    traces = {}
     for path in workbooks:
         with zipfile.ZipFile(path) as workbook:
-            parts = [name for name in workbook.namelist() if name.startswith(('customXml/', 'docProps/custom'))]
-        if parts:
-            hidden[path.name] = parts
-    assert hidden == {}
+            found = [name for name in workbook.namelist()
+                     if name.startswith(('customXml/', 'docProps/custom', 'xl/printerSettings/'))]
+            if b'absPath' in workbook.read('xl/workbook.xml'):
+                found.append('the folder, in xl/workbook.xml')
+        if found:
+            traces[path.name] = found
+    assert traces == {}, ('openpyxl leaves them out: load the workbook with it, set its '
+                          'custom_doc_props to an empty CustomPropertyList, and save it')
