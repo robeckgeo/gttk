@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Added
 
 - **`-u, --unit`** on `gttk optimize` and `optimize-arc`, and *Unit of the Values* in the ArcGIS
