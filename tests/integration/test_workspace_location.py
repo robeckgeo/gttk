@@ -101,6 +101,15 @@ class TestEitherLocationGivesTheSameFile:
         _digests(rgba, tmp_path, 'disk')
         assert sorted(p.name for p in tmp_path.iterdir()) == ['disk.tif', 'disk.tif.aux.xml', 'image.tif']
 
-    def test_a_memory_run_leaves_nothing_in_vsimem(self, rgba, tmp_path):
+    def test_a_memory_run_leaves_nothing_in_vsimem(self, rgba, tmp_path, monkeypatch):
+        """Asked by the folder's name: a file whose folder is gone does not show in a listing."""
+        folders, real = [], preprocessor.Workspace.cleanup
+
+        def spy(self):
+            folders.append(self.vsi_prefix.rstrip('/'))
+            real(self)
+
+        monkeypatch.setattr(preprocessor.Workspace, 'cleanup', spy)
         _digests(rgba, tmp_path, 'memory')
+        assert [gdal.ReadDir(folder) for folder in folders] == [None]
         assert [n for n in (gdal.ReadDirRecursive('/vsimem/') or []) if 'compress_' in n] == []

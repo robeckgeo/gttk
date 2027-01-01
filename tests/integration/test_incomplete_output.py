@@ -66,6 +66,7 @@ def test_more_bands_than_a_jpeg_block_holds(tmp_path, monkeypatch, threads, cog,
     source = make_raster(tmp_path / 'in.tif', bands=5)
     with gdal.ExceptionMgr(useExceptions=exceptions):
         assert optimized(source, tmp_path / 'out.tif', product_type='image', num_threads=threads, cog=cog) == 1
+    assert [n for n in (gdal.ReadDirRecursive('/vsimem/') or []) if 'compress_' in n] == [], 'left in memory'
 
 
 class TestCheckWrittenTiles:

@@ -105,11 +105,15 @@ class TestWorkspace:
             ds = driver.Create(vsi_path, 10, 10, 1, gdal.GDT_Byte)
             ds = None
             
+            # GDAL writes statistics beside a file that it may only read
+            gdal.FileFromMemBuffer(vsi_path + '.aux.xml', b'<PAMDataset/>')
+
             # Verify file exists
             assert gdal.VSIStatL(vsi_path) is not None
         
-        # After context exit, file should be cleaned up
+        # After context exit, both files should be cleaned up
         assert gdal.VSIStatL(vsi_path) is None
+        assert gdal.VSIStatL(vsi_path + '.aux.xml') is None
     
     def test_workspace_multiple_files(self):
         """Workspace tracks and cleans up multiple files."""

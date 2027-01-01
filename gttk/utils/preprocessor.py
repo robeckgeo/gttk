@@ -417,11 +417,11 @@ class Workspace:
             except OSError as e:
                 logger.error(f"Workspace: could not remove {self.directory}: {e}")
         elif not failed:
-            # /vsimem keeps the directory entry after its files are gone. One empty marker
-            # costs nothing; one per file over a directory of ten thousand rasters is worth
-            # not leaving behind.
+            # /vsimem keeps the directory entry after its files are gone, and the statistics that
+            # GDAL writes beside an intermediate. Neither costs much; one per file over a
+            # directory of ten thousand rasters is worth not leaving behind.
             try:
-                gdal.Rmdir(self.vsi_prefix)
+                gdal.RmdirRecursive(self.vsi_prefix)
             except Exception as e:
                 logger.debug(f"Workspace: could not remove the virtual directory {self.vsi_prefix}: {e}")
 

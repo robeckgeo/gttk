@@ -254,9 +254,13 @@ def _write_cog(output_path: Path, source_path: str, units: List[str], translate_
         format='VRT', stats=True, **translate_options))
     if virtual_ds is None:
         return None
-    set_units(virtual_ds, units)
-    return gdal.GetDriverByName('COG').CreateCopy(str(output_path), virtual_ds, 0, options=creation_options,
-                                                  callback=callback)
+    try:
+        set_units(virtual_ds, units)
+        return gdal.GetDriverByName('COG').CreateCopy(str(output_path), virtual_ds, 0, options=creation_options,
+                                                      callback=callback)
+    finally:
+        # An exception would hold it, and GDAL writes the statistics of its source on closing.
+        virtual_ds.Close()
 
 
 def _orchestrate_geotiff_optimization(args: OptimizeArguments, workspace: Workspace, tracker: Optional[PerformanceTracker] = None):

@@ -38,9 +38,9 @@ class Markup(str):
 
 
 # What markdown reads as markup: a backslash that escapes something or ends the text, code,
-# emphasis, links and images, HTML, table cells and strikethrough, an underscore at the edge of
-# a word, an entity, and the number signs that end a heading.
-_MARKUP = re.compile(r'\\(?=[!-/:-@\[-`{-~]|$)|[`*\[<|~]|(?<!\w)_|_(?!\w)|&(?=#?\w+;)|#+$')
+# emphasis, links and images, HTML, table cells and strikethrough, every underscore but a single
+# one inside a word, an entity, and the number signs that end a heading.
+_MARKUP = re.compile(r'\\(?=[!-/:-@\[-`{-~]|$)|[`*\[<|~]|(?<![^\W_])_|_(?![^\W_])|&(?=#?\w+;)|#+$')
 
 
 def literal(value: Any) -> str:
@@ -56,6 +56,8 @@ def literal(value: Any) -> str:
         \\<b>5 m\\</b> \\| dem_1.tif
         >>> literal('AREA_OR_POINT')
         'AREA_OR_POINT'
+        >>> print(literal('__init__'))
+        \\_\\_init\\_\\_
     """
     if isinstance(value, Markup):
         return str(value)
