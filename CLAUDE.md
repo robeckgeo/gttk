@@ -111,7 +111,7 @@ Located in `gttk/utils/validation/`:
 - `environment.yml` - Conda environment (Python 3.12+, GDAL 3.12+)
 
 ## Test Structure
-2652 tests total (2035 unit, 403 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
+2656 tests total (2036 unit, 406 integration, 71 E2E, 13 benchmark smoke, 130 doctests -- 121 in `gttk/`
 and 9 in `tests/`, all run by `--doctest-modules`):
 - `tests/unit/` - Isolated component tests including 365 validation tests
 - `tests/integration/` - Component interaction tests

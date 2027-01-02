@@ -22,6 +22,8 @@ these run the same raster both ways and compare the bytes that come out.
 """
 
 import hashlib
+import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -113,3 +115,61 @@ class TestEitherLocationGivesTheSameFile:
         _digests(rgba, tmp_path, 'memory')
         assert [gdal.ReadDir(folder) for folder in folders] == [None]
         assert [n for n in (gdal.ReadDirRecursive('/vsimem/') or []) if 'compress_' in n] == []
+
+
+def _open_below(folder):
+    """The files below a folder that this process has open. Only Linux tells."""
+    names = []
+    for entry in Path('/proc/self/fd').glob('*'):
+        try:
+            names.append(Path(os.readlink(entry)))
+        except OSError:             # the listing itself is among them, and closed by now
+            continue
+    return sorted(name.name for name in names if folder in name.parents)
+
+
+class TestAFailedRunLeavesNothingBehind:
+    """An exception holds the functions it came through, and they hold their rasters. Windows
+    deletes no open file, so the intermediates stayed beside the output."""
+
+    @pytest.mark.parametrize('step', ['preprocessing', 'overviews', 'output'])
+    def test_on_disk(self, tmp_path, monkeypatch, capfd, step):
+        monkeypatch.setattr(preprocessor, 'workspace_fits_in_memory', lambda *a, **kw: False)
+        seen, real = {}, preprocessor.Workspace.cleanup
+
+        def spy(self):
+            seen['made'] = sorted(p.name for p in self.directory.iterdir())
+            seen['open'] = _open_below(self.directory)
+            real(self)
+
+        def interrupted(*args):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(preprocessor.Workspace, 'cleanup', spy)
+        settings = {'product_type': 'error'}
+        if step == 'overviews':
+            monkeypatch.setattr(ocmp, 'round_overviews', interrupted)
+        elif step == 'output':
+            monkeypatch.setattr(ocmp, 'jpeg_layout_options', lambda bands, cog: [])
+            settings = {'product_type': 'image', 'cog': False, 'num_threads': '1'}     # CreateCopy itself fails
+        bands = 5 if step == 'output' else 1                            # more than a JPEG block holds
+        source = tmp_path / 'in.tif'
+        with gdal.GetDriverByName('GTiff').Create(str(source), 600, 600, bands, gdal.GDT_Float32 if bands == 1 else gdal.GDT_Byte) as ds:
+            ds.SetGeoTransform((500000, 1, 0, 4000000, 0, -1))
+            for i in range(bands):
+                ds.GetRasterBand(i + 1).Fill(7)
+            if step == 'preprocessing':
+                ds.GetRasterBand(1).WriteArray(np.array([[-1.0]]))      # no error is negative
+        args = OptimizeArguments(input_path=source, output_path=tmp_path / 'out.tif', report=False, open_report=False, **settings)
+
+        if step == 'overviews':
+            with pytest.raises(KeyboardInterrupt):
+                ocmp.optimize_compression(args)
+        else:
+            assert ocmp.optimize_compression(args) == 1
+            where = {'preprocessing': 'refuse_negative_errors', 'output': 'CreateCopy'}[step]
+            assert f', in {where}' in capfd.readouterr().err, 'the traceback has to say where'
+
+        assert 'intermediate.tif' in seen['made']
+        assert seen['open'] == []
+        assert [p.name for p in tmp_path.iterdir() if p.is_dir()] == []

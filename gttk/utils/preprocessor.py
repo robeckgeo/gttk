@@ -35,6 +35,7 @@ import math
 import numpy as np
 import shutil
 import tempfile
+import traceback
 import uuid
 from osgeo import gdal, gdal_array, osr
 from pathlib import Path
@@ -434,6 +435,12 @@ class Workspace:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        # An error holds the functions it came through, and they hold their rasters. Windows
+        # deletes no open file: after a failed run, the intermediates stayed beside the output.
+        # The error that it was made from holds others. The tracebacks keep their lines.
+        while exc_val is not None:
+            traceback.clear_frames(exc_val.__traceback__)
+            exc_val = exc_val.__context__
         self.cleanup()
         return False
 

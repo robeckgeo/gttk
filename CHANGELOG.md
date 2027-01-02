@@ -11,6 +11,10 @@ All notable changes to this project will be documented in this file.
   column as it was written, before what went wrong with the case, if anything did. A row with more
   cells than the header is now reported as a mistake, with its line: a note with a comma in it needs
   quotes, and without them the rest of the row was ignored without a word
+- **A failed or interrupted `gttk optimize` run on Windows** leaves no intermediate files behind. When
+  they were too large for memory, they stayed beside the output in a folder `gttk_workspace_...`, up to
+  tens of gigabytes: the error held the rasters open, and Windows deletes no open file. Such a folder
+  from an earlier run can be deleted
 
 ## [0.14.0] - 2026-12-31
 

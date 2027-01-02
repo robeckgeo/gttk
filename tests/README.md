@@ -1,6 +1,6 @@
 # GeoTIFF Toolkit - Testing Guide
 
-**Status**: ✅ **2,652 tests** | **Doctests enabled** | **Production Ready**
+**Status**: ✅ **2,656 tests** | **Doctests enabled** | **Production Ready**
 
 This guide provides comprehensive information about testing GTTK (GeoTIFF ToolKit).
 
@@ -47,12 +47,12 @@ open htmlcov/index.html   # macOS/Linux
 
 ### Statistics
 
-- **Total Tests**: 2,652
+- **Total Tests**: 2,656
 - **Success Rate**: 100%
 - **Test Categories**:
-  - Unit Tests: 2,035 tests (models, processors, extractors, formatters, utilities)
+  - Unit Tests: 2,036 tests (models, processors, extractors, formatters, utilities)
   - Doctests: 130 (121 in `gttk/`, 9 in `tests/`)
-  - Integration Tests: 403 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
+  - Integration Tests: 406 tests (metadata workflows, statistics validation, optimize runs checked pixel by pixel)
   - E2E Tests: 71 tests (CLI commands)
   - Benchmark smoke tests: 13 tests (every statistics benchmark, once at 256×256)
 
@@ -105,7 +105,7 @@ tests/
 │   ├── fake_osgeo4w.py                          # An OSGeo4W-shaped tree over the conda tools (POSIX)
 │   ├── mock_geotiff_factory.py                  # MockGeoTIFF generator
 │   └── statistics_helpers.py                    # Statistics test utilities
-├── unit/                                        # Unit tests (2,035)
+├── unit/                                        # Unit tests (2,036)
 │   ├── test_data_models.py                      # Data classes; a comparison has the columns of both files (135)
 │   ├── test_cli_help.py                         # Rendered command-line help (102)
 │   ├── test_readme_option_tables.py             # README option tables pinned to the parser (14)
@@ -132,7 +132,7 @@ tests/
 │   ├── test_report_formatters.py                # Report formatting (32)
 │   ├── test_validation_loader.py                # TOML rule loading, in name order (40)
 │   ├── test_mock_factory.py                     # MockGeoTIFF factory itself (27)
-│   ├── test_preprocessor.py                     # Data preprocessing; the software stamp, NoData-safe rounding, no error lost, GEO_METADATA (115)
+│   ├── test_preprocessor.py                     # Data preprocessing; the software stamp, NoData-safe rounding, no error lost, GEO_METADATA (116)
 │   ├── test_main_dispatch.py                    # main() passes a tool's status on; requested artifacts are not optional (16)
 │   ├── test_geo_metadata_writer.py              # GEO_METADATA records: pretty-printed, C14N-verified, UTF-8 (12)
 │   ├── test_xml_safety.py                       # XML from rasters and sidecars never reads a file (25)
@@ -170,12 +170,12 @@ tests/
 │   ├── test_custom_vertical_datum_storage.py    # Vertical datum without an EPSG code (1)
 │   ├── test_compare_compression.py              # compare releases both datasets on every path, and shows the unit, predictor and tolerance of both (11)
 │   └── test_statistics_nodata_warnings.py       # An unreadable per-band NoData is reported (1)
-├── integration/                                 # Integration tests (403)
+├── integration/                                 # Integration tests (406)
 │   ├── test_validation_integration.py           # End-to-end validation workflows (24)
 │   ├── test_installed_wheel.py                  # GTTK works from an installed wheel (6)
 │   ├── test_metadata_workflow.py                # Metadata extraction workflows (13)
 │   ├── test_statistics_phase2_accuracy.py       # Blocked path against NumPy and the fast path (12)
-│   ├── test_workspace_location.py               # Memory or disk, the output is the same, and disk is really taken (4)
+│   ├── test_workspace_location.py               # Memory or disk, the output is the same, disk is really taken, and a failed run leaves nothing there (7)
 │   ├── test_gdal_runner_fake_osgeo4w.py         # gdal_runner run for real through a fake OSGeo4W (8)
 │   ├── test_optimize_arc_on_linux.py            # optimize-arc's orchestration, end to end, on Linux; the same output as optimize (63)
 │   ├── test_band_unit.py                        # The unit of the values survives optimize, and nothing else changes (59)

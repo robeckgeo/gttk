@@ -256,7 +256,10 @@ GDAL's virtual file system, so nothing is written to disk between the steps, unl
 not fit in memory. `Workspace.plan_for` sizes them from the input (two copies, uncompressed)
 before the first one is created and writes them beside the output when they exceed half the
 free memory, which for a 91,445 x 53,704 four-band orthophoto is about 36 GB. The output is the
-same either way.
+same either way. When a run fails, the error holds the functions it came through, and they hold
+their rasters; Windows deletes no open file. `Workspace` therefore empties those functions with
+`traceback.clear_frames` before it removes the files: the traceback keeps its lines, but a
+debugger finds no local variables in it.
 
 1. **Initial Read & Analysis**: Opens the input file and gathers key metadata (resolution, data type, spatial reference system)
 2. **SRS, Units and Settings**: Checks for and parses compound SRS; creates new compound SRS if `--vertical-srs` is provided. `resolve_units` (`gttk/utils/band_units.py`) settles the unit of every band and fails here, before any work, if the unit of an elevation model contradicts its vertical frame. The units are read from the *input*: GDAL answers with the vertical frame's unit where a band has none of its own, and the intermediate has the new frame. `settle_for_input` then decides what depends on the raster (see [below](#where-the-optimize-defaults-live))

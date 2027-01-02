@@ -26,6 +26,7 @@ import re
 import pytest
 import numpy as np
 import logging
+import weakref
 from pathlib import Path
 from unittest.mock import Mock
 from osgeo import gdal, gdal_array
@@ -172,6 +173,32 @@ class TestWorkspace:
         
         # File should still be cleaned up
         assert gdal.VSIStatL(vsi_path) is None
+
+    def test_a_failure_holds_no_raster_when_the_files_are_removed(self, monkeypatch):
+        """Windows deletes no open file. What the failed functions hold has to go first, in the
+        error that arrives and in the one that it was made from."""
+        class Raster:
+            pass
+
+        rasters, alive = [], []
+
+        def write(raster):
+            raise RuntimeError('No space left on device')
+
+        def step():
+            first, second = Raster(), Raster()
+            rasters.extend([weakref.ref(first), weakref.ref(second)])
+            try:
+                write(first)
+            except RuntimeError as e:
+                raise ProcessingStepFailedError(f'step failed: {e}')
+
+        monkeypatch.setattr(Workspace, 'cleanup', lambda self: alive.extend(ref() for ref in rasters))
+        with pytest.raises(ProcessingStepFailedError, match='step failed: No space left') as caught:
+            with Workspace():
+                step()
+        assert alive == [None, None]
+        assert [entry.name for entry in caught.traceback][-1] == 'step', 'the traceback keeps its lines'
 
 
 # ==============================================================================
